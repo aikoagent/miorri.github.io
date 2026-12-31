@@ -1,6 +1,6 @@
 import {
   PHOTO_LICENSES, taxonLabel, setKey, normalizeTaxon, selectionConflict,
-  observationCandidates, shuffle, newSession, recordAnswer, parseRecords, addHighScore,
+  observationCandidates, shuffle, newSession, recordAnswer, parseRecords, addHighScore, originalPhotoUrl,
 } from './core.js';
 
 const $ = id => document.getElementById(id);
@@ -9,9 +9,11 @@ const knownTaxa = new Map();
 const state = {
   selected: [], active: [], pools: new Map(), records: [], current: null,
   ready: false, answered: true, starting: false, loading: false, storageAvailable: true,
-  controller: null, searchController: null,
+  controller: null, searchController: null, searchResults: [], skipLocked: false,
 };
 let searchTimer;
+let viewerTimer;
+let viewerRequest = 0;
 let apiQueue = Promise.resolve();
 let lastRequest = 0;
 const memoryScores = new Map();
@@ -86,20 +88,59 @@ function renderSelected() {
       state.selected = state.selected.filter(other => other.id !== taxon.id);
       renderSelected();
       $('taxon-search').focus();
-      $('search-results').replaceChildren();
       $('search-status').textContent = `${state.selected.length} creatures selected. Choose at least two.`;
     });
     item.append(taxonText(taxon), remove);
     $('selected-taxa').append(item);
   }
   $('start-game').disabled = state.selected.length < 2 || state.starting;
+  updateSearchResults();
   if (!$('setup-panel').hidden) { readScores(); renderScoreboard(); }
+}
+
+function updateSearchResults() {
+  for (const button of $('search-results').children) {
+    const taxon = state.searchResults.find(result => result.id === Number(button.dataset.taxonId));
+    if (!taxon) continue;
+    const conflict = selectionConflict(taxon, state.selected);
+    button.disabled = Boolean(conflict);
+    button.querySelector('.rank-label').textContent = conflict
+      ? (conflict.id === taxon.id ? 'Selected' : 'Overlaps selection')
+      : taxon.rank.replaceAll('_', ' ');
+    button.title = conflict
+      ? (conflict.id === taxon.id ? 'Already selected' : `Overlaps with ${taxonLabel(conflict)}. Choose creatures that do not contain one another.`)
+      : '';
+  }
+}
+
+function renderSearchResults() {
+  $('search-results').replaceChildren();
+  for (const taxon of state.searchResults) {
+    const button = element('button', undefined, 'taxon-result');
+    button.type = 'button';
+    button.dataset.taxonId = String(taxon.id);
+    button.append(taxonText(taxon), element('span', '', 'rank-label'));
+    button.addEventListener('click', () => {
+      if (selectionConflict(taxon, state.selected)) return;
+      state.selected.push(taxon);
+      knownTaxa.set(taxon.id, taxon);
+      renderSelected();
+      $('search-status').textContent = `${taxonLabel(taxon)} added. ${state.selected.length} selected. You can choose another result.`;
+      const results = [...$('search-results').children];
+      const index = results.indexOf(button);
+      const next = results.slice(index + 1).find(result => !result.disabled) || results.find(result => !result.disabled);
+      (next || $('taxon-search')).focus();
+    });
+    $('search-results').append(button);
+  }
+  updateSearchResults();
 }
 
 async function searchTaxa() {
   clearTimeout(searchTimer);
   state.searchController?.abort();
   const query = $('taxon-search').value.trim();
+  state.searchResults = [];
   $('search-results').replaceChildren();
   if (query.length < 2) {
     $('search-status').textContent = 'Enter at least two characters to search.';
@@ -112,29 +153,10 @@ async function searchTaxa() {
   try {
     const results = await api('taxa/autocomplete', { q: query, is_active: 'true', per_page: '12', locale: 'en' }, controller.signal);
     if (controller.signal.aborted) return;
-    const taxa = results.map(normalizeTaxon).filter(Boolean);
-    for (const taxon of taxa) {
-      const button = element('button', undefined, 'taxon-result');
-      button.type = 'button';
-      const conflict = selectionConflict(taxon, state.selected);
-      const badge = element('span', conflict ? (conflict.id === taxon.id ? 'Selected' : 'Overlaps selection') : taxon.rank.replaceAll('_', ' '), 'rank-label');
-      button.append(taxonText(taxon), badge);
-      button.disabled = Boolean(conflict);
-      if (conflict) button.title = `Overlaps with ${taxonLabel(conflict)}. Choose creatures that do not contain one another.`;
-      button.addEventListener('click', () => {
-        if (selectionConflict(taxon, state.selected)) return;
-        state.selected.push(taxon);
-        knownTaxa.set(taxon.id, taxon);
-        renderSelected();
-        $('search-results').replaceChildren();
-        $('taxon-search').value = '';
-        $('search-status').textContent = `${taxonLabel(taxon)} added. ${state.selected.length} selected.`;
-        $('taxon-search').focus();
-      });
-      $('search-results').append(button);
-    }
-    $('search-status').textContent = taxa.length
-      ? `${taxa.length} matches. Select a creature to add it.`
+    state.searchResults = results.map(normalizeTaxon).filter(Boolean);
+    renderSearchResults();
+    $('search-status').textContent = state.searchResults.length
+      ? `${state.searchResults.length} matches. Select creatures to add them.`
       : 'No matches. Try a scientific name or a shorter search.';
   } catch (error) {
     if (error.name !== 'AbortError') $('search-status').textContent = error.message;
@@ -281,9 +303,82 @@ function renderCredit(photo) {
   $('photo-credit').replaceChildren(source, document.createTextNode(' · '), license);
 }
 
+function renderSkip() {
+  $('skip-photo').disabled = !state.ready || state.answered || state.loading || state.skipLocked || $('photo-viewer').open;
+  $('skip-status').textContent = state.skipLocked
+    ? 'Make a guess before skipping again.'
+    : 'Skips are unscored. One skip at a time.';
+  $('skip-photo').title = state.skipLocked ? 'Make a guess before skipping again.' : '';
+}
+
+function closePhotoViewer() {
+  if ($('photo-viewer').open) $('photo-viewer').close();
+}
+
+function cleanUpPhotoViewer() {
+  viewerRequest++;
+  clearTimeout(viewerTimer);
+  const image = $('full-size-photo');
+  image.onload = null;
+  image.onerror = null;
+  image.removeAttribute('src');
+  image.closest('.photo-viewer-stage').classList.remove('is-zoomed');
+  image.setAttribute('aria-label', 'Show photograph at original size');
+  renderSkip();
+}
+
+function openPhotoViewer() {
+  const dialog = $('photo-viewer');
+  if (dialog.open || !state.current || state.loading || $('quiz-photo').hidden) return;
+  const photo = state.current.photo;
+  const original = originalPhotoUrl(photo.url) || photo.url;
+  const image = $('full-size-photo');
+  const request = ++viewerRequest;
+  let fallback = false;
+  image.hidden = false;
+  image.alt = $('quiz-photo').alt;
+  image.closest('.photo-viewer-stage').classList.remove('is-zoomed');
+  image.setAttribute('aria-label', 'Show photograph at original size');
+  $('full-size-credit').replaceChildren(...[...$('photo-credit').childNodes].map(node => node.cloneNode(true)));
+  $('photo-viewer-status').textContent = 'Loading full-size photograph…';
+  const fail = () => {
+    if (request !== viewerRequest || !dialog.open) return;
+    clearTimeout(viewerTimer);
+    if (!fallback && original !== photo.url) {
+      fallback = true;
+      $('photo-viewer-status').textContent = 'The original image is unavailable. Loading the standard photograph…';
+      viewerTimer = setTimeout(fail, 20000);
+      image.src = photo.url;
+    } else {
+      image.hidden = true;
+      image.onload = null;
+      image.onerror = null;
+      $('photo-viewer-status').textContent = 'This image could not be loaded. Close this view to return to the question.';
+    }
+  };
+  image.onload = () => {
+    if (request !== viewerRequest || !dialog.open) return;
+    clearTimeout(viewerTimer);
+    $('photo-viewer-status').textContent = fallback
+      ? 'The original image is unavailable. Showing the standard photograph.'
+      : 'Full-size photograph loaded.';
+  };
+  image.onerror = fail;
+  dialog.showModal();
+  renderSkip();
+  viewerTimer = setTimeout(fail, 20000);
+  image.src = original;
+}
+
+function togglePhotoZoom() {
+  if (!$('photo-viewer').open || $('full-size-photo').hidden) return;
+  const zoomed = $('full-size-photo').closest('.photo-viewer-stage').classList.toggle('is-zoomed');
+  $('full-size-photo').setAttribute('aria-label', zoomed ? 'Fit photograph to screen' : 'Show photograph at original size');
+}
+
 async function nextPhoto() {
   const signal = state.controller?.signal;
-  if (!signal || signal.aborted || state.loading) return;
+  if (!signal || signal.aborted || state.loading || $('photo-viewer').open) return;
   state.loading = true;
   state.ready = false;
   state.answered = true;
@@ -292,6 +387,8 @@ async function nextPhoto() {
   $('next-photo').hidden = true;
   $('skip-photo').disabled = true;
   $('quiz-photo').hidden = true;
+  $('expand-photo').hidden = true;
+  $('expand-photo').disabled = true;
   $('quiz-photo').alt = 'Observation to identify';
   $('photo-credit').replaceChildren();
   $('photo-placeholder').hidden = false;
@@ -329,12 +426,13 @@ async function nextPhoto() {
         state.current = { ...candidate, photo };
         $('quiz-photo').src = src;
         $('quiz-photo').hidden = false;
+        $('expand-photo').hidden = false;
+        $('expand-photo').disabled = false;
         $('photo-placeholder').hidden = true;
         renderCredit(photo);
         state.ready = true;
         state.answered = false;
         for (const button of $('answer-buttons').children) button.disabled = false;
-        $('skip-photo').disabled = false;
         $('game-status').textContent = repeated
           ? 'Which creature is this? Available examples have been used; some photos may repeat.'
           : 'Which creature is this?';
@@ -361,14 +459,16 @@ async function nextPhoto() {
     if (state.controller?.signal === signal) {
       state.loading = false;
       if (!signal.aborted) $('photo-frame').classList.remove('is-loading');
+      renderSkip();
     }
   }
 }
 
 function answer(chosenId) {
-  if (!state.ready || state.answered || !state.current) return;
+  if (!state.ready || state.answered || !state.current || $('photo-viewer').open) return;
   state.answered = true;
   state.ready = false;
+  state.skipLocked = false;
   const actual = state.active.find(taxon => taxon.id === state.current.taxonId);
   const correct = chosenId === actual.id;
   const endedStreak = recordAnswer(session, actual.id, correct);
@@ -394,7 +494,7 @@ function answer(chosenId) {
   $('next-photo').textContent = correct ? 'Next photo' : 'Start next streak';
   $('next-photo').hidden = false;
   $('feedback').hidden = false;
-  $('skip-photo').disabled = true;
+  renderSkip();
   $('game-status').textContent = correct ? 'Answer recorded. Continue when ready.' : 'Streak recorded. Continue to practise.';
   renderStats();
   renderScoreboard();
@@ -403,6 +503,7 @@ function answer(chosenId) {
 
 async function startGame() {
   if (state.selected.length < 2 || state.starting) return;
+  closePhotoViewer();
   state.searchController?.abort();
   clearTimeout(searchTimer);
   state.controller?.abort();
@@ -423,6 +524,8 @@ async function startGame() {
   $('feedback').hidden = true;
   $('skip-photo').disabled = true;
   $('quiz-photo').hidden = true;
+  $('expand-photo').hidden = true;
+  $('expand-photo').disabled = true;
   $('photo-credit').replaceChildren();
   $('photo-placeholder').hidden = false;
   try {
@@ -445,6 +548,7 @@ async function startGame() {
 }
 
 function returnToSetup(message) {
+  closePhotoViewer();
   state.controller?.abort();
   state.ready = false;
   state.answered = true;
@@ -456,6 +560,7 @@ function returnToSetup(message) {
   $('search-status').textContent = message || 'Choose your creatures. Changing creatures ends the current streak; session totals are kept.';
   renderSelected();
   renderStats();
+  renderSkip();
   $('taxon-search').focus();
 }
 
@@ -463,6 +568,7 @@ $('search-form').addEventListener('submit', event => { event.preventDefault(); s
 $('taxon-search').addEventListener('input', () => {
   state.searchController?.abort();
   clearTimeout(searchTimer);
+  state.searchResults = [];
   $('search-results').replaceChildren();
   const length = $('taxon-search').value.trim().length;
   $('search-status').textContent = length >= 2 ? 'Waiting to search…' : 'Enter at least two characters to search.';
@@ -471,7 +577,21 @@ $('taxon-search').addEventListener('input', () => {
 $('start-game').addEventListener('click', startGame);
 $('change-taxa').addEventListener('click', () => returnToSetup());
 $('next-photo').addEventListener('click', () => { if (!state.ready) nextPhoto(); });
-$('skip-photo').addEventListener('click', () => { if (state.ready && !state.answered) nextPhoto(); });
+$('skip-photo').addEventListener('click', () => {
+  if (!state.ready || state.answered || state.loading || state.skipLocked || $('photo-viewer').open) return;
+  state.skipLocked = true;
+  renderSkip();
+  nextPhoto();
+});
+$('expand-photo').addEventListener('click', openPhotoViewer);
+$('close-photo-viewer').addEventListener('click', closePhotoViewer);
+$('photo-viewer').addEventListener('close', cleanUpPhotoViewer);
+$('photo-viewer').addEventListener('cancel', event => { event.preventDefault(); closePhotoViewer(); });
+$('photo-viewer').addEventListener('click', event => { if (event.target === $('photo-viewer')) closePhotoViewer(); });
+$('full-size-photo').addEventListener('click', togglePhotoZoom);
+$('full-size-photo').addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); togglePhotoZoom(); }
+});
 window.addEventListener('storage', event => {
   if (state.active.length && (event.key === scoreKey() || event.key === null)) { readScores(); renderScoreboard(); }
 });
@@ -483,3 +603,4 @@ try {
 renderSelected();
 renderStats();
 renderScoreboard();
+renderSkip();

@@ -4,10 +4,10 @@ Static practice game for GitHub Pages. The page lives at `/inaturalist/`; the ho
 
 ## Play
 
-1. Search common or scientific names and select at least two taxa.
-2. Start practice. One photo appears with a button for each selected taxon.
+1. Search common or scientific names and select at least two taxa. The query and result list stay visible after a selection, so you can add similar creatures from the same results. Selected and overlapping choices are disabled; removing a choice updates the same result list.
+2. Start practice. One photo appears with a button for each selected taxon. Click the photograph to open its full-size view, then close it to answer. The viewer supports Close, Escape, and backdrop click; clicking its image switches between fitting the screen and original-size scrolling.
 3. Each correct answer adds one point to the current streak. A wrong answer adds no point, ends that streak, and records it if it is a new personal high score for that selection.
-4. Continue after feedback to start or extend a streak. Skips do not change scores or statistics.
+4. Continue after feedback to start or extend a streak. Skips do not change scores or statistics. After skipping, make a guess before skipping again. A correct or incorrect guess unlocks skipping; loading errors and changing creatures do not bypass this rule.
 
 Session totals, accuracy, best streak, and results by the creature shown remain while the page is open, including when the selection changes. Reloading resets session statistics. Changing creatures ends the unfinished streak; only a mistake records a completed streak.
 
@@ -22,6 +22,7 @@ High scores are record-breaking streaks, stored in `localStorage` for each exact
 - Each displayed photo must individually have a supported licence: CC0, CC BY, or CC BY-SA. The API's observation-level licence filter alone is insufficient because an observation can contain photos with different licences.
 - Photo credits, licence links, and photo source links accompany every image. The observation link and answer-specific alternative text appear after answering.
 - Photos use the API's large size and `object-fit: contain`, preserving the whole photograph.
+- The full-size viewer loads the original image on demand. If the original is unavailable, it falls back to the standard photograph. Opening, zooming, and closing the viewer do not affect scores or skip eligibility.
 - Taxa are sampled with equal probability. Examples are batched and shuffled locally, and an observation is not repeated from its loaded pool until it is exhausted. New batches are requested on exhaustion; if no unseen examples are returned, the page announces that photos may repeat.
 - A shared request queue starts API requests at least 1.1 seconds apart. Search is debounced. Connection, timeout, rate-limit, and broken-image errors do not change scores.
 
@@ -56,6 +57,16 @@ npm test
 ```
 
 Development dependencies are used only for testing. Visitors do not download them.
+
+## Downloadable local preview
+
+Create the ZIP with the Python standard library, from the repository root:
+
+```sh
+python3 inaturalist/scripts/package-preview.py /path/to/inaturalist-trainer-local-preview.zip
+```
+
+Extract the ZIP and open its top-level `index.html` directly. It embeds the same scripts and styling, so no local server or installation is needed. Internet access is still required for iNaturalist searches and photos. The archive also includes the unchanged runtime source files and the source commit ID.
 
 ## References
 

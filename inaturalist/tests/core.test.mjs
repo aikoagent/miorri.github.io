@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../core.js', import.meta.url), 'utf8');
 const {
   PHOTO_LICENSES, taxonLabel, setKey, normalizeTaxon, selectionConflict,
-  safePhotoUrl, observationCandidates, shuffle, newSession, recordAnswer,
+  safePhotoUrl, originalPhotoUrl, observationCandidates, shuffle, newSession, recordAnswer,
   parseRecords, addHighScore,
 } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
@@ -158,6 +158,12 @@ test('photo URL conversion preserves host and extension and rejects unsafe sourc
   for (const value of ['javascript:alert(1)', 'data:image/png;base64,abc', 'http://static.inaturalist.org/photos/80/square.jpg', 'https://static.inaturalist.org.attacker.example/photo.jpg', '//static.inaturalist.org/photo.jpg', 'invalid']) {
     assert.equal(safePhotoUrl(value), null);
   }
+});
+
+test('full-size URLs use the original image size while preserving extension, query and non-sized URLs', () => {
+  assert.equal(originalPhotoUrl('https://static.inaturalist.org/photos/80/large.png?x=1'), 'https://static.inaturalist.org/photos/80/original.png?x=1');
+  assert.equal(originalPhotoUrl('https://inaturalist-open-data.s3.amazonaws.com/photos/80/large.jpeg'), 'https://inaturalist-open-data.s3.amazonaws.com/photos/80/original.jpeg');
+  assert.equal(originalPhotoUrl('https://live.staticflickr.com/80/photo.jpg'), 'https://live.staticflickr.com/80/photo.jpg');
 });
 
 test('shuffling preserves every candidate and never mutates its input', () => {

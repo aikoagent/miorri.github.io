@@ -41,6 +41,14 @@ export function safePhotoUrl(value) {
   } catch { return null; }
 }
 
+export function originalPhotoUrl(value) {
+  const safe = safePhotoUrl(value);
+  if (!safe) return null;
+  const url = new URL(safe);
+  url.pathname = url.pathname.replace(/\/(?:square|thumb|small|medium|large)\./, '/original.');
+  return url.href;
+}
+
 export function observationCandidates(observations, selected, expectedTaxonId) {
   const seen = new Set();
   return observations.flatMap(observation => {

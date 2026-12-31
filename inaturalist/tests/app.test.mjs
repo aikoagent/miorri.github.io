@@ -18,10 +18,17 @@ const TAXA = {
 let html;
 let app;
 let core;
+const standaloneHtml = process.env.TRAINER_PREVIEW_HTML;
 test.before(async () => {
   const sources = await Promise.all(['index.html', 'app.js', 'core.js'].map(name => fs.readFile(path.join(directory, name), 'utf8')));
   [html, app] = sources;
   core = await import(`data:text/javascript;base64,${Buffer.from(sources[2]).toString('base64')}`);
+  if (standaloneHtml) {
+    html = await fs.readFile(standaloneHtml, 'utf8');
+    const scripts = [...html.matchAll(/<script>\s*([\s\S]*?)<\/script>/g)];
+    assert.equal(scripts.length, 1, 'the standalone preview must contain exactly one inline application script');
+    app = scripts[0][1];
+  }
 });
 
 function observations(id) {
@@ -49,6 +56,21 @@ function fixture(t, options = {}) {
   t.after(() => window.close());
   const store = options.store || new Map();
   const mock = { apiFailure: false, imageFailure: false, requests: [], hold: null };
+  // JSDOM does not implement native modal display or its default Escape action.
+  // Keep this shim limited to dialog lifecycle; production code still owns all behavior.
+  const dialogFocus = new WeakMap();
+  window.HTMLDialogElement.prototype.showModal = function () {
+    if (this.open) throw new window.DOMException('Dialog already open', 'InvalidStateError');
+    dialogFocus.set(this, window.document.activeElement);
+    this.setAttribute('open', '');
+    this.querySelector('[autofocus]')?.focus();
+  };
+  window.HTMLDialogElement.prototype.close = function () {
+    if (!this.open) return;
+    this.removeAttribute('open');
+    this.dispatchEvent(new window.Event('close'));
+    dialogFocus.get(this)?.focus();
+  };
   Object.defineProperty(window, 'localStorage', {
     get() {
       if (options.unavailable) throw new window.DOMException('Storage unavailable', 'SecurityError');
@@ -68,7 +90,8 @@ function fixture(t, options = {}) {
     mock.requests.push(url);
     if (url.pathname.endsWith('/taxa/autocomplete')) {
       const taxon = TAXA[url.searchParams.get('q')];
-      return { ok: true, status: 200, json: async () => ({ results: taxon ? [taxon] : [] }) };
+      const results = url.searchParams.get('q') === 'Ducks' ? Object.values(TAXA) : taxon ? [taxon] : [];
+      return { ok: true, status: 200, json: async () => ({ results }) };
     }
     if (mock.hold) await mock.hold(signal);
     if (signal?.aborted) throw new window.DOMException('Cancelled', 'AbortError');
@@ -87,16 +110,18 @@ function fixture(t, options = {}) {
   };
   window.__trainerCore = core;
   const executable = app.replace(/^import\s*\{([\s\S]*?)\}\s*from '\.\/core\.js';/, 'const {$1} = window.__trainerCore;');
-  assert.notEqual(executable, app, 'the actual app import must be bound without changing its implementation');
+  if (!standaloneHtml) assert.notEqual(executable, app, 'the actual app import must be bound without changing its implementation');
   window.eval(executable);
   const $ = id => window.document.getElementById(id);
   return { dom, window, $, store, errors, mock };
 }
 
 async function search(f, query) {
+  const before = f.mock.requests.length;
   f.$('taxon-search').value = query;
   f.$('search-form').dispatchEvent(new f.window.Event('submit', { bubbles: true, cancelable: true }));
-  await until(() => f.$('search-results').children.length > 0, 'search did not return a fixture taxon');
+  await until(() => f.mock.requests.length > before && f.$('search-results').children.length > 0 &&
+    !f.$('search-results').hasAttribute('aria-busy'), 'search did not return a fixture taxon');
 }
 
 async function select(f, query) {
@@ -111,11 +136,17 @@ async function ready(f) {
 }
 async function start(f) { f.$('start-game').click(); await ready(f); }
 async function next(f) { f.$('next-photo').click(); await ready(f); }
-function choose(f, id) { f.window.document.querySelector(`[data-taxon-id="${id}"]`).click(); }
+function choose(f, id) { f.window.document.querySelector(`#answer-buttons [data-taxon-id="${id}"]`).click(); }
 function counts(f, correct, wrong, streak) {
   assert.equal(f.$('total-correct').textContent, String(correct));
   assert.equal(f.$('total-wrong').textContent, String(wrong));
   assert.equal(f.$('streak-count').textContent, String(streak));
+}
+
+function cancelViewer(f) {
+  const viewer = f.$('photo-viewer');
+  const allowed = viewer.dispatchEvent(new f.window.Event('cancel', { cancelable: true }));
+  if (allowed && viewer.open) viewer.close();
 }
 
 test('selection requires two nonoverlapping taxa and setup shows records for its selected set', async t => {
@@ -142,7 +173,7 @@ test('correct answers score once, mistakes save a completed record, and skips do
   assert.equal(f.$('quiz-photo').alt, 'Observation to identify');
   assert.match(f.$('photo-credit').textContent, /Fixture photographer.*CC BY/);
   assert.equal(f.$('photo-credit').children.length, 2);
-  const correct = f.window.document.querySelector('[data-taxon-id="6930"]');
+  const correct = f.window.document.querySelector('#answer-buttons [data-taxon-id="6930"]');
   correct.click(); correct.dispatchEvent(new f.window.MouseEvent('click', { bubbles: true }));
   counts(f, 1, 0, 1);
   assert.equal(f.$('high-scores').children.length, 0);
@@ -248,5 +279,144 @@ test('cancelled startup cannot overwrite a newer comparison or add results', asy
   release();
   await start(f); counts(f, 0, 0, 0);
   assert.equal(f.$('game-panel').hidden, false);
+  assert.deepEqual(f.errors, []);
+});
+
+test('search choices retain the query and result list so another comparison can be selected immediately', async t => {
+  const f = fixture(t);
+  await search(f, 'Ducks');
+  const resultCount = f.$('search-results').children.length;
+  const requestCount = f.mock.requests.length;
+  f.$('search-results').children[0].click();
+  assert.equal(f.$('taxon-search').value, 'Ducks');
+  assert.equal(f.$('search-results').children.length, resultCount);
+  assert.equal(f.$('search-results').children[0].disabled, true);
+  assert.match(f.$('search-results').children[0].textContent, /Selected/);
+  f.$('search-results').children[1].click();
+  assert.equal(f.$('selected-taxa').children.length, 2);
+  assert.equal(f.$('start-game').disabled, false);
+  assert.equal(f.$('search-results').children.length, resultCount);
+  assert.equal(f.mock.requests.length, requestCount, 'selecting another existing result makes no new API request');
+  assert.deepEqual(f.errors, []);
+});
+
+test('retained results update overlap and duplicate states, including after removing a selection', async t => {
+  const f = fixture(t);
+  await search(f, 'Ducks');
+  f.$('search-results').children[1].click(); // Grey Duck contains the listed subspecies.
+  assert.equal(f.$('search-results').children[1].disabled, true);
+  assert.equal(f.$('search-results').children[2].disabled, true);
+  assert.match(f.$('search-results').children[2].textContent, /Overlaps selection/);
+  f.window.document.querySelector('[aria-label="Remove Grey Duck"]').click();
+  assert.equal(f.$('search-results').children.length, 4);
+  assert.equal(f.$('search-results').children[1].disabled, false);
+  assert.equal(f.$('search-results').children[2].disabled, false);
+  assert.equal(f.$('taxon-search').value, 'Ducks');
+  f.$('search-results').children[2].click();
+  assert.equal(f.$('search-results').children[1].disabled, true, 'choosing the child also disables its parent');
+  assert.equal(f.$('search-results').children[2].disabled, true);
+  assert.equal(f.$('selected-taxa').children.length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('one skip locks further skips until a correct or incorrect guess is made', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  assert.equal(f.$('skip-photo').disabled, false);
+  f.$('skip-photo').click();
+  f.$('skip-photo').dispatchEvent(new f.window.MouseEvent('click', { bubbles: true }));
+  await ready(f);
+  assert.equal(f.$('skip-photo').disabled, true);
+  assert.match(f.$('skip-status').textContent, /guess/i);
+  const afterSkip = f.$('quiz-photo').src;
+  f.$('skip-photo').dispatchEvent(new f.window.MouseEvent('click', { bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.$('quiz-photo').src, afterSkip, 'a manually dispatched click cannot bypass the lock');
+  counts(f, 0, 0, 0);
+  choose(f, 6930); await next(f);
+  assert.equal(f.$('skip-photo').disabled, false, 'a correct guess permits the next skip');
+  f.$('skip-photo').click(); await ready(f);
+  assert.equal(f.$('skip-photo').disabled, true);
+  choose(f, 6987); await next(f);
+  assert.equal(f.$('skip-photo').disabled, false, 'an incorrect guess also permits the next skip');
+  counts(f, 1, 1, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test('photo retries and changing comparisons cannot clear the requirement to guess after a skip', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  f.mock.imageFailure = true;
+  f.$('skip-photo').click();
+  await until(() => f.$('game-status').textContent.includes('Photo unavailable'));
+  counts(f, 0, 0, 0);
+  assert.equal(f.$('skip-photo').disabled, true);
+  f.mock.imageFailure = false;
+  await next(f);
+  assert.equal(f.$('skip-photo').disabled, true);
+  f.$('change-taxa').click();
+  await start(f);
+  assert.equal(f.$('skip-photo').disabled, true);
+  choose(f, 6930); await next(f);
+  assert.equal(f.$('skip-photo').disabled, false);
+  counts(f, 1, 0, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('full-size viewer preserves the question and blocks guesses until it is closed', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  const photo = f.$('quiz-photo').src;
+  const expand = f.$('expand-photo');
+  const viewer = f.$('photo-viewer');
+  expand.focus(); expand.click();
+  assert.equal(viewer.open, true);
+  assert.equal(f.$('full-size-photo').src, photo.replace('/large.', '/original.'));
+  assert.equal(f.$('full-size-photo').alt, 'Observation to identify');
+  assert.match(f.$('full-size-credit').textContent, /Fixture photographer.*CC BY/);
+  choose(f, 6930);
+  f.$('skip-photo').dispatchEvent(new f.window.MouseEvent('click', { bubbles: true }));
+  counts(f, 0, 0, 0);
+  assert.equal(f.$('quiz-photo').src, photo);
+  f.$('close-photo-viewer').click();
+  assert.equal(viewer.open, false);
+  assert.equal(f.$('quiz-photo').src, photo);
+  assert.equal(f.$('skip-photo').disabled, false);
+  assert.equal(f.window.document.activeElement, expand);
+  choose(f, 6930); counts(f, 1, 0, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('Escape and backdrop dismiss the full-size viewer without consuming a guess or unlocking a skip', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  f.$('skip-photo').click(); await ready(f);
+  const viewer = f.$('photo-viewer');
+  f.$('expand-photo').click();
+  cancelViewer(f);
+  assert.equal(viewer.open, false);
+  assert.equal(f.$('skip-photo').disabled, true);
+  f.$('expand-photo').click();
+  viewer.dispatchEvent(new f.window.MouseEvent('click', { bubbles: true, clientX: -1, clientY: -1 }));
+  assert.equal(viewer.open, false);
+  assert.equal(f.$('skip-photo').disabled, true);
+  counts(f, 0, 0, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test('full-size loading failures fall back to the displayed image and always leave a usable close control', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  const displayed = f.$('quiz-photo').src;
+  f.$('expand-photo').click();
+  f.$('full-size-photo').dispatchEvent(new f.window.Event('error'));
+  assert.equal(f.$('full-size-photo').src, displayed);
+  assert.match(f.$('photo-viewer-status').textContent, /original|full.size|unavailable/i);
+  f.$('full-size-photo').dispatchEvent(new f.window.Event('error'));
+  assert.match(f.$('photo-viewer-status').textContent, /could not|unavailable|failed/i);
+  f.$('close-photo-viewer').click();
+  assert.equal(f.$('photo-viewer').open, false);
+  counts(f, 0, 0, 0);
+  choose(f, 6930); counts(f, 1, 0, 1);
   assert.deepEqual(f.errors, []);
 });

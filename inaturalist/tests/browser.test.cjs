@@ -39,7 +39,7 @@ async function fixture(t, options = {}) {
   t.after(() => context.close());
   const requests = [];
   const errors = [];
-  const fault = { api: false, image: false };
+  const fault = { api: false, image: false, original: false };
   await context.addInitScript(({ corrupt, unavailable }) => {
     Math.random = () => 0.1; // Always choose the first selected taxon; shuffle remains deterministic.
     if (unavailable) {
@@ -54,14 +54,14 @@ async function fixture(t, options = {}) {
     requests.push(url);
     if (url.pathname.endsWith('/taxa/autocomplete')) {
       const query = url.searchParams.get('q').toLowerCase();
-      const results = query === 'mallard' ? [MALLARD] : query === 'grey duck' ? [GREY] : query === 'subspecies' ? [SUBSPECIES] : query === 'hybrid' ? [HYBRID] : [];
+      const results = query === 'ducks' ? [MALLARD, GREY, SUBSPECIES, HYBRID] : query === 'mallard' ? [MALLARD] : query === 'grey duck' ? [GREY] : query === 'subspecies' ? [SUBSPECIES] : query === 'hybrid' ? [HYBRID] : [];
       return route.fulfill({ json: { results } });
     }
     if (fault.api) return route.fulfill({ status: 500, json: { error: 'Fixture API failure' } });
     return route.fulfill({ json: { results: observations(Number(url.searchParams.get('taxon_id'))) } });
   });
   await context.route('https://inaturalist-open-data.s3.amazonaws.com/photos/**', async route => {
-    if (fault.image) return route.abort('failed');
+    if (fault.image || (fault.original && new URL(route.request().url()).pathname.includes('/original.'))) return route.abort('failed');
     return route.fulfill({ contentType: 'image/svg+xml', body: IMAGE, headers: { 'Cache-Control': 'public,max-age=3600' } });
   });
   const page = await context.newPage();
@@ -130,12 +130,12 @@ test('scores an answer once, records mistakes, continues streaks, and skips with
   assert.equal(await page.locator('#quiz-photo').getAttribute('alt'), 'Observation to identify');
   assert.match(await page.locator('#photo-credit').textContent(), /Fixture photographer.*CC BY/);
   assert.equal(await page.locator('#photo-credit a').count(), 2);
-  await page.locator('[data-taxon-id="6930"]').evaluate(button => { button.click(); button.click(); });
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').evaluate(button => { button.click(); button.click(); });
   await assertCounts(page, 1, 0, 1);
   assert.match(await page.locator('#feedback-title').textContent(), /Correct/);
   assert.equal(await page.locator('#high-scores li').count(), 0, 'unfinished streak is not a record');
   await next(page);
-  await page.locator('[data-taxon-id="6987"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6987"]').click();
   await assertCounts(page, 1, 1, 0);
   assert.match(await page.locator('#feedback-detail').textContent(), /New personal high score/);
   assert.equal(await page.locator('#best-count').textContent(), '1');
@@ -148,8 +148,9 @@ test('scores an answer once, records mistakes, continues streaks, and skips with
   await page.locator('#skip-photo').click();
   await ready(page);
   assert.notEqual(await page.locator('#quiz-photo').getAttribute('src'), beforeSkip);
+  assert.equal(await page.locator('#skip-photo').isDisabled(), true, 'a guess is required before another skip');
   await assertCounts(page, 1, 1, 0);
-  await page.locator('[data-taxon-id="6930"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').click();
   await assertCounts(page, 2, 1, 1);
   const apiRequests = requests.filter(url => url.pathname.endsWith('/observations'));
   assert.equal(apiRequests.length, 2, 'batches are reused rather than fetching once per answer');
@@ -162,9 +163,9 @@ test('session totals survive comparison changes and records survive a reload', a
   const { page, errors } = await fixture(t);
   await choosePair(page);
   await start(page);
-  await page.locator('[data-taxon-id="6930"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').click();
   await next(page);
-  await page.locator('[data-taxon-id="6987"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6987"]').click();
   assert.equal(await page.locator('#high-scores li').count(), 1);
   await page.locator('#change-taxa').click();
   await assertCounts(page, 1, 1, 0);
@@ -189,9 +190,9 @@ test('corrupted stored scores are ignored and replaced by a valid record', async
   await choosePair(page);
   await start(page);
   assert.equal(await page.locator('#best-count').textContent(), '0');
-  await page.locator('[data-taxon-id="6930"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').click();
   await next(page);
-  await page.locator('[data-taxon-id="6987"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6987"]').click();
   assert.equal(await page.locator('#best-count').textContent(), '1');
   const stored = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), SCORE_KEY);
   assert.equal(stored[0].score, 1);
@@ -203,9 +204,9 @@ test('unavailable browser storage keeps records in page memory and explains thei
   await choosePair(page);
   await start(page);
   assert.match(await page.locator('#storage-status').textContent(), /storage is unavailable/);
-  await page.locator('[data-taxon-id="6930"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').click();
   await next(page);
-  await page.locator('[data-taxon-id="6987"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6987"]').click();
   assert.equal(await page.locator('#high-scores li').count(), 1);
   await page.locator('#change-taxa').click();
   await start(page);
@@ -225,7 +226,7 @@ test('API and image failures leave scoring unchanged and allow recovery', async 
   await page.locator('#start-game').click();
   await page.waitForFunction(() => document.getElementById('game-status').textContent.includes('Photo unavailable'), { timeout: 15000 });
   await assertCounts(page, 0, 0, 0);
-  assert.equal(await page.locator('[data-taxon-id="6930"]').isDisabled(), true);
+  assert.equal(await page.locator('#answer-buttons [data-taxon-id="6930"]').isDisabled(), true);
   assert.equal(await page.locator('#next-photo').textContent(), 'Retry photo');
   fault.image = false;
   await next(page);
@@ -241,7 +242,61 @@ test('mobile setup and gameplay fit the viewport without horizontal overflow', a
   assert.equal(await noOverflow(), true);
   await start(page);
   assert.equal(await noOverflow(), true);
-  await page.locator('[data-taxon-id="6930"]').click();
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').click();
   assert.equal(await noOverflow(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('users can select several related creatures from one retained search result list', async t => {
+  const { page, requests, errors } = await fixture(t);
+  await search(page, 'Ducks');
+  const requestCount = requests.length;
+  assert.equal(await page.locator('.taxon-result').count(), 4);
+  await page.locator('.taxon-result').nth(0).click();
+  assert.equal(await page.locator('#taxon-search').inputValue(), 'Ducks');
+  assert.equal(await page.locator('.taxon-result').count(), 4);
+  assert.equal(await page.locator('.taxon-result').nth(0).isDisabled(), true);
+  await page.locator('.taxon-result').nth(1).click();
+  assert.equal(await page.locator('#selected-taxa li').count(), 2);
+  assert.equal(await page.locator('.taxon-result').nth(2).isDisabled(), true);
+  await page.getByRole('button', { name: 'Remove Grey Duck', exact: true }).click();
+  assert.equal(await page.locator('.taxon-result').nth(2).isDisabled(), false);
+  assert.equal(requests.length, requestCount);
+  assert.deepEqual(errors, []);
+});
+
+test('native full-size modal closes by button, Escape, and backdrop without changing the question', async t => {
+  const { page, errors } = await fixture(t);
+  await choosePair(page); await start(page);
+  const initial = await page.locator('#quiz-photo').getAttribute('src');
+  await page.locator('#expand-photo').click();
+  assert.equal(await page.locator('#photo-viewer').isVisible(), true);
+  assert.equal(await page.locator('#full-size-photo').getAttribute('src'), initial.replace('/large.', '/original.'));
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').evaluate(button => button.click());
+  await assertCounts(page, 0, 0, 0);
+  await page.locator('#close-photo-viewer').click();
+  assert.equal(await page.locator('#photo-viewer').isVisible(), false);
+  await page.locator('#expand-photo').click();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#photo-viewer').isVisible(), false);
+  await page.locator('#expand-photo').click();
+  await page.mouse.click(1, 1);
+  assert.equal(await page.locator('#photo-viewer').isVisible(), false);
+  assert.equal(await page.locator('#quiz-photo').getAttribute('src'), initial);
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').click();
+  await assertCounts(page, 1, 0, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a missing original photo falls back to the quiz photo inside the viewer', async t => {
+  const { page, fault, errors } = await fixture(t);
+  await choosePair(page); await start(page);
+  const displayed = await page.locator('#quiz-photo').getAttribute('src');
+  fault.original = true;
+  await page.locator('#expand-photo').click();
+  await page.waitForFunction(expected => document.getElementById('full-size-photo').getAttribute('src') === expected, displayed);
+  assert.match(await page.locator('#photo-viewer-status').textContent(), /original|full.size|unavailable/i);
+  await page.locator('#close-photo-viewer').click();
+  await assertCounts(page, 0, 0, 0);
   assert.deepEqual(errors, []);
 });

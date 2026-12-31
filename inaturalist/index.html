@@ -80,7 +80,10 @@
           <figure id="photo-frame" class="photo-frame">
             <div class="photo-stage">
               <div id="photo-placeholder" class="photo-placeholder">Preparing your next observation…</div>
-              <img id="quiz-photo" alt="Observation to identify" decoding="async" referrerpolicy="no-referrer" hidden>
+              <button id="expand-photo" class="expand-photo" type="button" aria-haspopup="dialog" aria-controls="photo-viewer" aria-label="View full-size photograph" disabled hidden>
+                <img id="quiz-photo" alt="Observation to identify" decoding="async" referrerpolicy="no-referrer" hidden>
+                <span class="expand-photo-hint" aria-hidden="true">Click to enlarge</span>
+              </button>
             </div>
             <figcaption id="photo-credit" class="photo-credit"></figcaption>
           </figure>
@@ -92,7 +95,7 @@
             <a id="observation-link" class="text-link" href="https://www.inaturalist.org" target="_blank" rel="noopener noreferrer">View observation <span aria-hidden="true">↗</span></a>
             <button id="next-photo" type="button" class="button button-primary" hidden>Next photograph <span aria-hidden="true">→</span></button>
           </section>
-          <div class="skip-row"><button id="skip-photo" type="button" class="button button-quiet">Skip photograph</button><span>Skips are unscored.</span></div>
+          <div class="skip-row"><button id="skip-photo" type="button" class="button button-quiet" aria-describedby="skip-status">Skip photograph</button><span id="skip-status">Skips are unscored. Guess before skipping again.</span></div>
         </section>
 
         <p class="privacy-note"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none"><path d="M10 2L16 5V10C16 14 10 18 10 18S4 14 4 10V5L10 2Z" stroke="currentColor" stroke-width="1.5"/><path d="M7 10L9 12L13 8" stroke="currentColor" stroke-width="1.5"/></svg>Practice only. No login required, and no identifications are submitted to iNaturalist.</p>
@@ -126,5 +129,17 @@
 
     <footer class="site-footer"><p>Photographs and observation data from <a href="https://www.inaturalist.org" target="_blank" rel="noopener noreferrer">iNaturalist</a>. Photo credits accompany each image.</p><a href="https://www.inaturalist.org/pages/developers" target="_blank" rel="noopener noreferrer">About the iNaturalist API <span aria-hidden="true">↗</span></a></footer>
   </div>
+  <dialog id="photo-viewer" class="photo-viewer" aria-labelledby="photo-viewer-title" aria-describedby="photo-viewer-instructions">
+    <header class="photo-viewer-header">
+      <h2 id="photo-viewer-title">Full-size photograph</h2>
+      <button id="close-photo-viewer" class="button button-quiet" type="button" autofocus>Close <span aria-hidden="true">×</span></button>
+    </header>
+    <p id="photo-viewer-status" class="photo-viewer-status" role="status"></p>
+    <div class="photo-viewer-stage">
+      <img id="full-size-photo" alt="Observation to identify" referrerpolicy="no-referrer" tabindex="0" role="button" aria-label="Toggle between fitted and original photograph size">
+    </div>
+    <div id="full-size-credit" class="photo-credit"></div>
+    <p id="photo-viewer-instructions" class="photo-viewer-instructions">Close this view to choose your answer. Click the photo to switch between fit and original size.</p>
+  </dialog>
 </body>
 </html>
