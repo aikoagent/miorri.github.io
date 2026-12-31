@@ -1,6 +1,13 @@
 # iNaturalist ID trainer
 
-Static practice game for GitHub Pages. The page lives at `/inaturalist/`; the home page links to it. It uses plain HTML, CSS, and JavaScript modules. There is no build step, server, API key, or iNaturalist login.
+Static practice game for GitHub Pages at `/inaturalist/index.html`, linked from the cube homepage. It uses plain HTML, CSS, and classic deferred JavaScript scripts. The same files can be opened directly from disk or served online. There is no build step, required local server, API key, or iNaturalist login.
+
+| From | Relative destination |
+| --- | --- |
+| Cube homepage `index.html` | `inaturalist/index.html` |
+| Game `inaturalist/index.html` | `../index.html` |
+
+Copy the full folder structure to preserve these links. The pages and navigation can be opened offline; iNaturalist searches and photos still require internet access. No observation dataset or photo cache is bundled.
 
 ## Play
 
@@ -34,13 +41,15 @@ The page sends searches and image requests to iNaturalist and its photo hosts. I
 
 ## Local preview
 
-From the repository root:
+Open the repository's top-level `index.html` directly in your browser. Click **iNaturalist ID trainer** to open the game, then use its top-left **← miorri** link to return to the cube homepage. You can also open `inaturalist/index.html` directly.
+
+To serve the same files over HTTP, optionally run this from the repository root:
 
 ```sh
-python3 -m http.server 8765
+python3 -m http.server 8765 --bind 127.0.0.1
 ```
 
-Open `http://localhost:8765/inaturalist/`. Serve the files over HTTP; opening the HTML directly as a local file can prevent JavaScript modules from loading.
+Open `http://localhost:8765/index.html` and follow the game link.
 
 ## Verification
 
@@ -60,6 +69,8 @@ npm test
 
 Development dependencies are used only for testing. Visitors do not download them.
 
+To run the interaction tests against an extracted preview, set `TRAINER_PREVIEW_DIR` to the extracted `inaturalist-trainer` folder when running `npm test` from this directory. The tests then read the same game HTML and scripts shipped in that ZIP.
+
 ## Downloadable local preview
 
 Create the ZIP with the Python standard library, from the repository root:
@@ -68,7 +79,7 @@ Create the ZIP with the Python standard library, from the repository root:
 python3 inaturalist/scripts/package-preview.py /path/to/inaturalist-trainer-local-preview.zip
 ```
 
-Extract the ZIP and open its top-level `index.html` directly. It embeds the same scripts and styling, so no local server or installation is needed. Internet access is still required for iNaturalist searches and photos. The archive also includes the unchanged runtime source files and the source commit ID.
+Extract the ZIP fully and open its top-level `index.html` to start at the cube homepage. Follow the game link and use the game's home link to test both directions of navigation. The ZIP copies the homepage, its stylesheet, and the four game runtime files byte for byte with their deployed paths intact. No local server or installation is needed. Internet access is still required for iNaturalist searches and photos. The included instructions record the source commit ID.
 
 ## References
 

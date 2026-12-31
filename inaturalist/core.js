@@ -1,18 +1,21 @@
-export const PHOTO_LICENSES = new Map([
+(() => {
+'use strict';
+
+const PHOTO_LICENSES = new Map([
   ['cc0', { name: 'CC0 1.0', url: 'https://creativecommons.org/publicdomain/zero/1.0/' }],
   ['cc-by', { name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' }],
   ['cc-by-sa', { name: 'CC BY-SA 4.0', url: 'https://creativecommons.org/licenses/by-sa/4.0/' }],
 ]);
 
-export function taxonLabel(taxon) {
+function taxonLabel(taxon) {
   return taxon.preferred_common_name || taxon.name;
 }
 
-export function setKey(taxa) {
+function setKey(taxa) {
   return taxa.map(taxon => taxon.id).sort((a, b) => a - b).join(',');
 }
 
-export function normalizeTaxon(taxon) {
+function normalizeTaxon(taxon) {
   if (!Number.isSafeInteger(taxon?.id) || taxon.id <= 0 || !taxon.name || taxon.is_active === false) return null;
   return {
     id: taxon.id,
@@ -23,12 +26,12 @@ export function normalizeTaxon(taxon) {
   };
 }
 
-export function selectionConflict(taxon, selected) {
+function selectionConflict(taxon, selected) {
   return selected.find(other => other.id === taxon.id ||
     other.ancestor_ids.includes(taxon.id) || taxon.ancestor_ids.includes(other.id));
 }
 
-export function safePhotoUrl(value) {
+function safePhotoUrl(value) {
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:') return null;
@@ -41,7 +44,7 @@ export function safePhotoUrl(value) {
   } catch { return null; }
 }
 
-export function originalPhotoUrl(value) {
+function originalPhotoUrl(value) {
   const safe = safePhotoUrl(value);
   if (!safe) return null;
   const url = new URL(safe);
@@ -49,7 +52,7 @@ export function originalPhotoUrl(value) {
   return url.href;
 }
 
-export function observationCandidates(observations, selected, expectedTaxonId) {
+function observationCandidates(observations, selected, expectedTaxonId) {
   const seen = new Set();
   return observations.flatMap(observation => {
     if (!Number.isSafeInteger(observation.id) || seen.has(observation.id) || observation.quality_grade !== 'research') return [];
@@ -70,7 +73,7 @@ export function observationCandidates(observations, selected, expectedTaxonId) {
   });
 }
 
-export function shuffle(items, random = Math.random) {
+function shuffle(items, random = Math.random) {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
@@ -79,11 +82,11 @@ export function shuffle(items, random = Math.random) {
   return copy;
 }
 
-export function newSession() {
+function newSession() {
   return { correct: 0, wrong: 0, streak: 0, best: 0, byTaxon: new Map() };
 }
 
-export function recordAnswer(session, taxonId, isCorrect) {
+function recordAnswer(session, taxonId, isCorrect) {
   const endedStreak = session.streak;
   const tally = session.byTaxon.get(taxonId) || { correct: 0, wrong: 0 };
   if (isCorrect) {
@@ -100,7 +103,7 @@ export function recordAnswer(session, taxonId, isCorrect) {
   return isCorrect ? null : endedStreak;
 }
 
-export function parseRecords(raw) {
+function parseRecords(raw) {
   try {
     const data = JSON.parse(raw);
     if (!Array.isArray(data)) return [];
@@ -110,8 +113,14 @@ export function parseRecords(raw) {
   } catch { return []; }
 }
 
-export function addHighScore(records, score, date = new Date().toISOString()) {
+function addHighScore(records, score, date = new Date().toISOString()) {
   const best = records.reduce((max, record) => Math.max(max, record.score), 0);
   if (!Number.isSafeInteger(score) || score <= best) return { records, isRecord: false };
   return { records: [{ score, date }, ...records].slice(0, 10), isRecord: true };
 }
+
+// A shared namespace keeps these scripts usable over file:// as well as HTTP.
+globalThis.InatTrainerCore = Object.freeze({
+  PHOTO_LICENSES, taxonLabel, setKey, normalizeTaxon, selectionConflict, safePhotoUrl, originalPhotoUrl, observationCandidates, shuffle, newSession, recordAnswer, parseRecords, addHighScore,
+});
+})();

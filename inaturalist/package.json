@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Development-only checks for the static iNaturalist ID trainer.",
   "scripts": {
-    "test": "node --test tests/core.test.mjs tests/app.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/app.test.mjs tests/navigation.test.mjs",
     "test:browser": "node --test tests/browser.test.cjs"
   },
   "engines": {

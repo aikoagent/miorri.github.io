@@ -1,7 +1,10 @@
-import {
+(() => {
+'use strict';
+
+const {
   PHOTO_LICENSES, taxonLabel, setKey, normalizeTaxon, selectionConflict,
   observationCandidates, shuffle, newSession, recordAnswer, parseRecords, addHighScore, originalPhotoUrl,
-} from './core.js';
+} = globalThis.InatTrainerCore;
 
 const $ = id => document.getElementById(id);
 const session = newSession();
@@ -741,3 +744,5 @@ renderSelected();
 renderStats();
 renderScoreboard();
 renderSkip();
+
+})();

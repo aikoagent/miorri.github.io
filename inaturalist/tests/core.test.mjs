@@ -7,7 +7,7 @@ const {
   PHOTO_LICENSES, taxonLabel, setKey, normalizeTaxon, selectionConflict,
   safePhotoUrl, originalPhotoUrl, observationCandidates, shuffle, newSession, recordAnswer,
   parseRecords, addHighScore,
-} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+} = (await import(`data:text/javascript;base64,${Buffer.from(source + '\nexport default globalThis.InatTrainerCore;').toString('base64')}`)).default;
 
 const parent = normalizeTaxon({ id: 6987, name: 'Anas superciliosa', ancestor_ids: [48460, 1, 6987] });
 const subspecies = normalizeTaxon({ id: 121720, name: 'Anas superciliosa superciliosa', ancestor_ids: [48460, 1, 6987, 121720] });

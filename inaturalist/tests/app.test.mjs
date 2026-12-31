@@ -18,17 +18,13 @@ const TAXA = {
 let html;
 let app;
 let core;
-const standaloneHtml = process.env.TRAINER_PREVIEW_HTML;
+const runtimeDirectory = process.env.TRAINER_PREVIEW_DIR
+  ? path.resolve(process.env.TRAINER_PREVIEW_DIR, 'inaturalist')
+  : directory;
 test.before(async () => {
-  const sources = await Promise.all(['index.html', 'app.js', 'core.js'].map(name => fs.readFile(path.join(directory, name), 'utf8')));
+  const sources = await Promise.all(['index.html', 'app.js', 'core.js'].map(name => fs.readFile(path.join(runtimeDirectory, name), 'utf8')));
   [html, app] = sources;
-  core = await import(`data:text/javascript;base64,${Buffer.from(sources[2]).toString('base64')}`);
-  if (standaloneHtml) {
-    html = await fs.readFile(standaloneHtml, 'utf8');
-    const scripts = [...html.matchAll(/<script>\s*([\s\S]*?)<\/script>/g)];
-    assert.equal(scripts.length, 1, 'the standalone preview must contain exactly one inline application script');
-    app = scripts[0][1];
-  }
+  core = (await import(`data:text/javascript;base64,${Buffer.from(sources[2] + '\nexport default globalThis.InatTrainerCore;').toString('base64')}`)).default;
 });
 
 function observations(id) {
@@ -117,10 +113,8 @@ function fixture(t, options = {}) {
     }
     get src() { return this.value; }
   };
-  window.__trainerCore = core;
-  const executable = app.replace(/^import\s*\{([\s\S]*?)\}\s*from '\.\/core\.js';/, 'const {$1} = window.__trainerCore;');
-  if (!standaloneHtml) assert.notEqual(executable, app, 'the actual app import must be bound without changing its implementation');
-  window.eval(executable);
+  window.InatTrainerCore = core;
+  window.eval(app);
   const $ = id => window.document.getElementById(id);
   return { dom, window, $, store, errors, mock };
 }
