@@ -14,6 +14,8 @@ const state = {
 let searchTimer;
 let viewerTimer;
 let viewerRequest = 0;
+let photoPan = null;
+let panClick = null;
 let apiQueue = Promise.resolve();
 let lastRequest = 0;
 const memoryScores = new Map();
@@ -316,6 +318,7 @@ function closePhotoViewer() {
 }
 
 function cleanUpPhotoViewer() {
+  endPhotoPan();
   viewerRequest++;
   clearTimeout(viewerTimer);
   const image = $('full-size-photo');
@@ -334,6 +337,7 @@ function openPhotoViewer() {
   const original = originalPhotoUrl(photo.url) || photo.url;
   const image = $('full-size-photo');
   const request = ++viewerRequest;
+  endPhotoPan();
   let fallback = false;
   image.hidden = false;
   image.alt = $('quiz-photo').alt;
@@ -351,6 +355,7 @@ function openPhotoViewer() {
       image.src = photo.url;
     } else {
       image.hidden = true;
+      endPhotoPan();
       image.onload = null;
       image.onerror = null;
       $('photo-viewer-status').textContent = 'This image could not be loaded. Close this view to return to the question.';
@@ -372,8 +377,74 @@ function openPhotoViewer() {
 
 function togglePhotoZoom() {
   if (!$('photo-viewer').open || $('full-size-photo').hidden) return;
+  endPhotoPan();
   const zoomed = $('full-size-photo').closest('.photo-viewer-stage').classList.toggle('is-zoomed');
-  $('full-size-photo').setAttribute('aria-label', zoomed ? 'Fit photograph to screen' : 'Show photograph at original size');
+  $('full-size-photo').setAttribute('aria-label', zoomed ? 'Fit photograph to screen. Drag to pan.' : 'Show photograph at original size');
+}
+
+function endPhotoPan(suppressClick = false) {
+  const stage = $('full-size-photo').closest('.photo-viewer-stage');
+  const gesture = photoPan;
+  photoPan = null;
+  stage.classList.remove('is-panning');
+  panClick = suppressClick && gesture?.moved
+    ? { pointerId: gesture.pointerId, expires: Date.now() + 1000 }
+    : null;
+  if (gesture?.captured) {
+    try {
+      if (!stage.hasPointerCapture || stage.hasPointerCapture(gesture.pointerId)) stage.releasePointerCapture(gesture.pointerId);
+    } catch { /* Capture may already have been released by the browser. */ }
+  }
+}
+
+function beginPhotoPan(event) {
+  // A fresh press must never inherit suppression from the previous drag.
+  panClick = null;
+  const stage = $('full-size-photo').closest('.photo-viewer-stage');
+  if (!$('photo-viewer').open || !stage.classList.contains('is-zoomed') || $('full-size-photo').hidden ||
+    (event.pointerType !== 'mouse' && event.pointerType !== 'pen') || event.button !== 0 || event.isPrimary === false) return;
+  if (photoPan) return;
+  photoPan = {
+    pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+    left: stage.scrollLeft, top: stage.scrollTop, moved: false, captured: false,
+  };
+}
+
+function movePhotoPan(event) {
+  if (!photoPan || event.pointerId !== photoPan.pointerId) return;
+  const stage = $('full-size-photo').closest('.photo-viewer-stage');
+  if (!$('photo-viewer').open || !stage.classList.contains('is-zoomed') || event.buttons === 0) {
+    endPhotoPan(true);
+    return;
+  }
+  const dx = event.clientX - photoPan.x;
+  const dy = event.clientY - photoPan.y;
+  if (!photoPan.moved) {
+    if (Math.hypot(dx, dy) < 5) return;
+    photoPan.moved = true;
+    stage.classList.add('is-panning');
+    // Capturing only after movement preserves a normal click's image target.
+    try { stage.setPointerCapture(event.pointerId); photoPan.captured = true; }
+    catch { /* Document listeners still track the drag if capture is unavailable. */ }
+  }
+  event.preventDefault();
+  stage.scrollLeft = Math.max(0, Math.min(stage.scrollWidth - stage.clientWidth, photoPan.left - dx));
+  stage.scrollTop = Math.max(0, Math.min(stage.scrollHeight - stage.clientHeight, photoPan.top - dy));
+}
+
+function finishPhotoPan(event) {
+  if (photoPan && event.pointerId === photoPan.pointerId) endPhotoPan(true);
+}
+
+function suppressPanClick(event) {
+  if (!panClick) return;
+  const suppress = Date.now() <= panClick.expires && event.detail > 0 &&
+    (typeof event.pointerId !== 'number' || event.pointerId === panClick.pointerId);
+  panClick = null;
+  if (suppress) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
 }
 
 async function nextPhoto() {
@@ -589,6 +660,15 @@ $('photo-viewer').addEventListener('close', cleanUpPhotoViewer);
 $('photo-viewer').addEventListener('cancel', event => { event.preventDefault(); closePhotoViewer(); });
 $('photo-viewer').addEventListener('click', event => { if (event.target === $('photo-viewer')) closePhotoViewer(); });
 $('full-size-photo').addEventListener('click', togglePhotoZoom);
+$('full-size-photo').addEventListener('dragstart', event => event.preventDefault());
+const photoStage = $('full-size-photo').closest('.photo-viewer-stage');
+photoStage.addEventListener('pointerdown', beginPhotoPan);
+photoStage.addEventListener('click', suppressPanClick, true);
+photoStage.addEventListener('lostpointercapture', finishPhotoPan);
+document.addEventListener('pointermove', movePhotoPan, { passive: false });
+document.addEventListener('pointerup', finishPhotoPan);
+document.addEventListener('pointercancel', finishPhotoPan);
+window.addEventListener('blur', () => { if (photoPan) endPhotoPan(true); });
 $('full-size-photo').addEventListener('keydown', event => {
   if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); togglePhotoZoom(); }
 });

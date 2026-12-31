@@ -50,7 +50,7 @@ No server, installation, npm, or iNaturalist login is required.
 Internet access is required for searches and photos.
 
 Click a photo to enlarge it. Close the viewer to answer. Click the enlarged
-photo to switch between fit-to-screen and original-size scrolling.
+photo to zoom in or out. When zoomed in, click and drag to move around.
 Search results stay visible after selection, so you can select several matches.
 After skipping, make a guess before you can skip again.
 

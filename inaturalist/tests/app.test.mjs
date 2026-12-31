@@ -420,3 +420,190 @@ test('full-size loading failures fall back to the displayed image and always lea
   choose(f, 6930); counts(f, 1, 0, 1);
   assert.deepEqual(f.errors, []);
 });
+
+function pointer(f, target, type, options = {}) {
+  const { pointerId = 1, pointerType = 'mouse', isPrimary = true, ...mouse } = options;
+  const event = new f.window.MouseEvent(type, {
+    bubbles: true, cancelable: true, button: 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
+    clientX: 100, clientY: 100, ...mouse,
+  });
+  Object.defineProperties(event, {
+    pointerId: { value: pointerId }, pointerType: { value: pointerType }, isPrimary: { value: isPrimary },
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function pointerClick(f, target, options = {}) {
+  const event = new f.window.MouseEvent('click', {
+    bubbles: true, cancelable: true, detail: 1, button: 0, ...options,
+  });
+  Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
+  target.dispatchEvent(event);
+  return event;
+}
+
+async function panFixture(t, { zoom = true } = {}) {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  f.$('expand-photo').click();
+  const image = f.$('full-size-photo');
+  const stage = image.closest('.photo-viewer-stage');
+  Object.defineProperties(image, {
+    naturalWidth: { configurable: true, value: 1600 }, naturalHeight: { configurable: true, value: 1200 },
+    complete: { configurable: true, value: true },
+  });
+  image.dispatchEvent(new f.window.Event('load'));
+  Object.defineProperties(stage, {
+    clientWidth: { configurable: true, value: 400 }, clientHeight: { configurable: true, value: 300 },
+    scrollWidth: { configurable: true, value: 1600 }, scrollHeight: { configurable: true, value: 1200 },
+  });
+  const captured = new Set();
+  const captureCalls = [];
+  stage.setPointerCapture = id => { captured.add(id); captureCalls.push(id); };
+  stage.hasPointerCapture = id => captured.has(id);
+  stage.releasePointerCapture = id => captured.delete(id);
+  if (zoom) pointerClick(f, image);
+  stage.scrollLeft = zoom ? 250 : 0;
+  stage.scrollTop = zoom ? 200 : 0;
+  assert.equal(stage.classList.contains('is-zoomed'), zoom);
+  return { ...f, image, stage, captured, captureCalls };
+}
+
+test('zoomed photographs pan in both directions without a release click zooming them out', async t => {
+  const f = await panFixture(t);
+  const initialPhoto = f.$('quiz-photo').src;
+  pointer(f, f.image, 'pointerdown', { clientX: 200, clientY: 180 });
+  pointer(f, f.stage, 'pointermove', { clientX: 160, clientY: 120 });
+  assert.equal(f.stage.scrollLeft, 290);
+  assert.equal(f.stage.scrollTop, 260);
+  assert.equal(f.stage.classList.contains('is-panning'), true);
+  assert.deepEqual(f.captureCalls, [1]);
+  pointer(f, f.stage, 'pointerup', { clientX: 160, clientY: 120 });
+  pointerClick(f, f.image);
+  assert.equal(f.stage.classList.contains('is-zoomed'), true, 'the click synthesized after dragging must not zoom out');
+  assert.equal(f.stage.classList.contains('is-panning'), false);
+  assert.equal(f.captured.size, 0);
+  assert.equal(f.$('quiz-photo').src, initialPhoto);
+  counts(f, 0, 0, 0);
+  f.$('close-photo-viewer').click();
+  assert.equal(f.$('skip-photo').disabled, false);
+  assert.deepEqual(f.errors, []);
+});
+
+test('dragging clamps at image boundaries and can start from empty viewer space', async t => {
+  const f = await panFixture(t);
+  f.stage.scrollLeft = 50;
+  f.stage.scrollTop = 40;
+  pointer(f, f.stage, 'pointerdown');
+  pointer(f, f.stage, 'pointermove', { clientX: 500, clientY: 500 });
+  assert.equal(f.stage.scrollLeft, 0);
+  assert.equal(f.stage.scrollTop, 0);
+  pointer(f, f.stage, 'pointermove', { clientX: -1500, clientY: -1400 });
+  assert.equal(f.stage.scrollLeft, 1200);
+  assert.equal(f.stage.scrollTop, 900);
+  pointer(f, f.stage, 'pointerup', { clientX: -1500, clientY: -1400 });
+  assert.equal(f.stage.classList.contains('is-zoomed'), true);
+  assert.deepEqual(f.errors, []);
+});
+
+test('a small pointer movement remains a normal zoom click and a later click works after panning', async t => {
+  const f = await panFixture(t);
+  pointer(f, f.image, 'pointerdown');
+  pointer(f, f.stage, 'pointermove', { clientX: 103, clientY: 102 });
+  assert.equal(f.stage.scrollLeft, 250);
+  assert.equal(f.stage.scrollTop, 200);
+  assert.equal(f.stage.classList.contains('is-panning'), false);
+  pointer(f, f.stage, 'pointerup', { clientX: 103, clientY: 102 });
+  pointerClick(f, f.image);
+  assert.equal(f.stage.classList.contains('is-zoomed'), false);
+  pointerClick(f, f.image);
+  assert.equal(f.stage.classList.contains('is-zoomed'), true);
+  pointer(f, f.image, 'pointerdown');
+  pointer(f, f.stage, 'pointermove', { clientX: 80, clientY: 80 });
+  pointer(f, f.stage, 'pointerup', { clientX: 80, clientY: 80 });
+  pointerClick(f, f.image);
+  assert.equal(f.stage.classList.contains('is-zoomed'), true);
+  pointer(f, f.image, 'pointerdown');
+  pointer(f, f.stage, 'pointerup');
+  pointerClick(f, f.image);
+  assert.equal(f.stage.classList.contains('is-zoomed'), false, 'only the completed drag click is suppressed');
+  assert.deepEqual(f.errors, []);
+});
+
+test('fitted photos, touch gestures, and nonprimary buttons do not start custom mouse panning', async t => {
+  const f = await panFixture(t, { zoom: false });
+  pointer(f, f.image, 'pointerdown');
+  pointer(f, f.stage, 'pointermove', { clientX: 50, clientY: 50 });
+  pointer(f, f.stage, 'pointerup', { clientX: 50, clientY: 50 });
+  assert.equal(f.stage.scrollLeft, 0);
+  assert.equal(f.stage.scrollTop, 0);
+  assert.equal(f.captureCalls.length, 0);
+  pointerClick(f, f.image);
+  assert.equal(f.stage.classList.contains('is-zoomed'), true);
+  for (const options of [{ pointerType: 'touch' }, { button: 2, buttons: 2 }, { isPrimary: false }]) {
+    const down = pointer(f, f.image, 'pointerdown', options);
+    const move = pointer(f, f.stage, 'pointermove', { ...options, clientX: 50, clientY: 50 });
+    pointer(f, f.stage, 'pointerup', options);
+    assert.equal(down.defaultPrevented, false);
+    assert.equal(move.defaultPrevented, false);
+    assert.equal(f.stage.scrollLeft, 0);
+    assert.equal(f.stage.scrollTop, 0);
+    assert.equal(f.captureCalls.length, 0);
+  }
+  assert.deepEqual(f.errors, []);
+});
+
+test('primary pen dragging pans while unrelated pointer movements are ignored', async t => {
+  const f = await panFixture(t);
+  pointer(f, f.image, 'pointerdown', { pointerId: 4, pointerType: 'pen' });
+  pointer(f, f.stage, 'pointermove', { pointerId: 8, pointerType: 'pen', clientX: 50, clientY: 50 });
+  assert.equal(f.stage.scrollLeft, 250);
+  assert.equal(f.stage.scrollTop, 200);
+  pointer(f, f.stage, 'pointermove', { pointerId: 4, pointerType: 'pen', clientX: 70, clientY: 60 });
+  assert.equal(f.stage.scrollLeft, 280);
+  assert.equal(f.stage.scrollTop, 240);
+  pointer(f, f.stage, 'pointerup', { pointerId: 4, pointerType: 'pen', clientX: 70, clientY: 60 });
+  assert.equal(f.stage.classList.contains('is-panning'), false);
+  assert.equal(f.captured.size, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test('pointer cancellation, capture loss, and closing the viewer clear an active pan', async t => {
+  const f = await panFixture(t);
+  for (const type of ['pointercancel', 'lostpointercapture']) {
+    pointer(f, f.image, 'pointerdown');
+    pointer(f, f.stage, 'pointermove', { clientX: 70, clientY: 70 });
+    assert.equal(f.stage.classList.contains('is-panning'), true);
+    if (type === 'lostpointercapture') f.captured.delete(1);
+    pointer(f, f.stage, type, { clientX: 70, clientY: 70 });
+    assert.equal(f.stage.classList.contains('is-panning'), false);
+    assert.equal(f.captured.size, 0);
+    const left = f.stage.scrollLeft;
+    const top = f.stage.scrollTop;
+    pointer(f, f.stage, 'pointermove', { clientX: 10, clientY: 10 });
+    assert.equal(f.stage.scrollLeft, left);
+    assert.equal(f.stage.scrollTop, top);
+  }
+  pointer(f, f.image, 'pointerdown');
+  pointer(f, f.stage, 'pointermove', { clientX: 70, clientY: 70 });
+  f.$('close-photo-viewer').click();
+  assert.equal(f.stage.classList.contains('is-panning'), false);
+  assert.equal(f.captured.size, 0);
+  f.$('expand-photo').click();
+  assert.equal(f.stage.classList.contains('is-zoomed'), false);
+  assert.equal(f.stage.classList.contains('is-panning'), false);
+  counts(f, 0, 0, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test('image drag gestures cannot start the browser native image-drag operation', async t => {
+  const f = await panFixture(t);
+  const drag = new f.window.Event('dragstart', { bubbles: true, cancelable: true });
+  f.image.dispatchEvent(drag);
+  assert.equal(drag.defaultPrevented, true);
+  assert.equal(f.$('photo-viewer').open, true);
+  counts(f, 0, 0, 0);
+  assert.deepEqual(f.errors, []);
+});

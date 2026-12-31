@@ -300,3 +300,40 @@ test('a missing original photo falls back to the quiz photo inside the viewer', 
   await assertCounts(page, 0, 0, 0);
   assert.deepEqual(errors, []);
 });
+
+test('dragging an enlarged photograph pans it without triggering the click-to-fit action', async t => {
+  const { page, context, errors } = await fixture(t);
+  const original = '<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="2200"><rect width="3000" height="2200" fill="#214c3c"/><circle cx="1500" cy="1100" r="800" fill="#dce9d3"/></svg>';
+  await context.route('**/original.*', route => route.fulfill({ contentType: 'image/svg+xml', body: original }));
+  await choosePair(page); await start(page);
+  const quizPhoto = await page.locator('#quiz-photo').getAttribute('src');
+  const skipDisabled = await page.locator('#skip-photo').isDisabled();
+  await page.locator('#expand-photo').click();
+  await page.waitForFunction(() => document.getElementById('full-size-photo').naturalWidth === 3000);
+  await page.locator('#full-size-photo').click();
+  const stage = page.locator('.photo-viewer-stage');
+  assert.equal(await stage.evaluate(element => element.classList.contains('is-zoomed')), true);
+  const start = await stage.evaluate(element => {
+    element.scrollLeft = 600;
+    element.scrollTop = 500;
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, left: element.scrollLeft, top: element.scrollTop };
+  });
+  assert.ok(start.left > 100 && start.top > 70, 'the original photograph must overflow both axes for panning');
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 100, start.y + 70, { steps: 6 });
+  await page.mouse.up();
+  const panned = await stage.evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop, zoomed: element.classList.contains('is-zoomed'), dragging: element.classList.contains('is-panning') }));
+  assert.ok(Math.abs(panned.left - (start.left - 100)) <= 1);
+  assert.ok(Math.abs(panned.top - (start.top - 70)) <= 1);
+  assert.equal(panned.zoomed, true, 'the release click from a drag must not zoom out');
+  assert.equal(panned.dragging, false);
+  await page.mouse.click(start.x + 20, start.y + 15);
+  assert.equal(await stage.evaluate(element => element.classList.contains('is-zoomed')), false, 'a subsequent ordinary click still fits the photograph');
+  assert.equal(await page.locator('#quiz-photo').getAttribute('src'), quizPhoto);
+  await assertCounts(page, 0, 0, 0);
+  await page.locator('#close-photo-viewer').click();
+  assert.equal(await page.locator('#skip-photo').isDisabled(), skipDisabled);
+  assert.deepEqual(errors, []);
+});

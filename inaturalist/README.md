@@ -5,7 +5,7 @@ Static practice game for GitHub Pages. The page lives at `/inaturalist/`; the ho
 ## Play
 
 1. Search common or scientific names and select at least two taxa. The query and result list stay visible after a selection, so you can add similar creatures from the same results. Selected and overlapping choices are disabled; removing a choice updates the same result list.
-2. Start practice. One photo appears with a button for each selected taxon. Click the photograph to open its full-size view, then close it to answer. The viewer supports Close, Escape, and backdrop click; clicking its image switches between fitting the screen and original-size scrolling.
+2. Start practice. One photo appears with a button for each selected taxon. Click the photograph to open its full-size view, then close it to answer. The viewer supports Close, Escape, and backdrop click; clicking its image switches between fitting the screen and original size. When zoomed in, click and drag to pan. A drag does not toggle the zoom. Touch scrolling and scroll bars remain available.
 3. Each correct answer adds one point to the current streak. A wrong answer adds no point, ends that streak, and records it if it is a new personal high score for that selection.
 4. Continue after feedback to start or extend a streak. Skips do not change scores or statistics. After skipping, make a guess before skipping again. A correct or incorrect guess unlocks skipping; loading errors and changing creatures do not bypass this rule.
 
