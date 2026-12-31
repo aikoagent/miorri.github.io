@@ -55,7 +55,11 @@ function fixture(t, options = {}) {
   const window = dom.window;
   t.after(() => window.close());
   const store = options.store || new Map();
-  const mock = { apiFailure: false, imageFailure: false, requests: [], hold: null };
+  const mock = {
+    apiFailure: false, imageFailure: false, requests: [], hold: null,
+    confirmed: options.confirm !== false, confirmations: [], removeFailure: options.removeFailure || null,
+  };
+  window.confirm = message => { mock.confirmations.push(message); return mock.confirmed; };
   // JSDOM does not implement native modal display or its default Escape action.
   // Keep this shim limited to dialog lifecycle; production code still owns all behavior.
   const dialogFocus = new WeakMap();
@@ -75,9 +79,14 @@ function fixture(t, options = {}) {
     get() {
       if (options.unavailable) throw new window.DOMException('Storage unavailable', 'SecurityError');
       return {
+        get length() { return store.size; },
+        key: index => [...store.keys()][index] ?? null,
         getItem: key => store.has(key) ? store.get(key) : null,
         setItem: (key, value) => store.set(key, String(value)),
-        removeItem: key => store.delete(key),
+        removeItem: key => {
+          if (mock.removeFailure === key) throw new window.DOMException('Removal unavailable', 'SecurityError');
+          store.delete(key);
+        },
       };
     },
   });
@@ -606,4 +615,162 @@ test('image drag gestures cannot start the browser native image-drag operation',
   assert.equal(f.$('photo-viewer').open, true);
   counts(f, 0, 0, 0);
   assert.deepEqual(f.errors, []);
+});
+
+const SECOND_SCORE_KEY = 'inat-field-practice:v1:6930,410743';
+const savedRecord = score => JSON.stringify([{ score, date: '2027-01-01T00:00:00Z' }]);
+
+test('cancelling a score reset preserves stored records and current session progress', async t => {
+  const f = fixture(t, { confirm: false, store: new Map([[SCORE_KEY, savedRecord(4)]]) });
+  await pair(f); await start(f);
+  choose(f, 6930); await next(f);
+  const beforeStore = new Map(f.store);
+  const beforePhoto = f.$('quiz-photo').src;
+  f.$('reset-scores').click();
+  assert.equal(f.mock.confirmations.length, 1);
+  assert.match(f.mock.confirmations[0], /scores|high scores/i);
+  assert.deepEqual(f.store, beforeStore);
+  assert.equal(f.$('best-count').textContent, '4');
+  assert.equal(f.$('quiz-photo').src, beforePhoto);
+  counts(f, 1, 0, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('score reset clears every comparison while preserving unrelated browser data and selection', async t => {
+  const f = fixture(t, { store: new Map([
+    [SCORE_KEY, savedRecord(4)], [SECOND_SCORE_KEY, savedRecord(7)],
+    ['inat-field-practice:v1:6930,121720', savedRecord(2)],
+    ['another-app:settings', 'keep'], ['user-preference', 'keep too'],
+  ]) });
+  await pair(f);
+  const selected = f.$('selected-taxa').textContent;
+  const query = f.$('taxon-search').value;
+  f.$('reset-scores').click();
+  assert.equal([...f.store.keys()].filter(key => key.startsWith('inat-field-practice:v1:')).length, 0);
+  assert.equal(f.store.get('another-app:settings'), 'keep');
+  assert.equal(f.store.get('user-preference'), 'keep too');
+  assert.equal(f.$('selected-taxa').textContent, selected);
+  assert.equal(f.$('taxon-search').value, query);
+  assert.equal(f.$('best-count').textContent, '0');
+  assert.equal(f.$('high-scores').children.length, 0);
+  assert.match(f.$('reset-status').textContent, /reset|cleared/i);
+  await start(f);
+  assert.equal(f.$('best-count').textContent, '0');
+  counts(f, 0, 0, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test('score reset clears session charts and streaks without replacing an unanswered question', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  choose(f, 6930); await next(f); choose(f, 6987); await next(f);
+  choose(f, 6930); await next(f);
+  counts(f, 2, 1, 1);
+  const beforePhoto = f.$('quiz-photo').src;
+  const beforeRequests = f.mock.requests.length;
+  f.$('reset-scores').click();
+  counts(f, 0, 0, 0);
+  assert.equal(f.$('session-best').textContent, '0');
+  assert.equal(f.$('accuracy').textContent, '—');
+  assert.equal(f.$('taxon-stats').children.length, 0);
+  assert.match(f.$('stats-chart').getAttribute('aria-label'), /0 correct and 0 incorrect/);
+  assert.equal(f.$('stats-chart').classList.contains('is-empty'), true);
+  assert.equal(f.$('quiz-photo').src, beforePhoto);
+  assert.equal(f.mock.requests.length, beforeRequests);
+  assert.equal([...f.$('answer-buttons').children].every(button => !button.disabled), true);
+  choose(f, 6930);
+  counts(f, 1, 0, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('resetting after an answer updates stale feedback and cannot score that photograph again', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f); choose(f, 6930);
+  assert.match(f.$('feedback-detail').textContent, /streak is 1/);
+  f.$('reset-scores').click();
+  counts(f, 0, 0, 0);
+  assert.doesNotMatch(f.$('feedback-detail').textContent, /streak is 1/);
+  f.window.document.querySelector('#answer-buttons [data-taxon-id="6930"]')
+    .dispatchEvent(new f.window.MouseEvent('click', { bubbles: true }));
+  counts(f, 0, 0, 0);
+  assert.equal(f.$('next-photo').hidden, false);
+  await next(f); choose(f, 6930);
+  counts(f, 1, 0, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('resetting scores does not bypass the requirement to guess after skipping', async t => {
+  const f = fixture(t);
+  await pair(f); await start(f);
+  f.$('skip-photo').click(); await ready(f);
+  const beforePhoto = f.$('quiz-photo').src;
+  f.$('reset-scores').click();
+  assert.equal(f.$('skip-photo').disabled, true);
+  f.$('skip-photo').dispatchEvent(new f.window.MouseEvent('click', { bubbles: true }));
+  assert.equal(f.$('quiz-photo').src, beforePhoto);
+  counts(f, 0, 0, 0);
+  choose(f, 6930); await next(f);
+  assert.equal(f.$('skip-photo').disabled, false);
+  counts(f, 1, 0, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('resetting scores clears page-memory records across all comparisons when storage is unavailable', async t => {
+  const f = fixture(t, { unavailable: true });
+  await pair(f); await start(f);
+  choose(f, 6930); await next(f); choose(f, 6987);
+  assert.equal(f.$('best-count').textContent, '1');
+  f.$('change-taxa').click();
+  f.window.document.querySelector('[aria-label="Remove Grey Duck"]').click();
+  await select(f, 'Hybrid'); await start(f);
+  choose(f, 6930); await next(f); choose(f, 410743);
+  assert.equal(f.$('best-count').textContent, '1');
+  f.$('reset-scores').click();
+  counts(f, 0, 0, 0);
+  assert.equal(f.$('best-count').textContent, '0');
+  assert.match(f.$('reset-status').textContent, /memory|session|page|unavailable|could not|unable|couldn't/i);
+  f.$('change-taxa').click();
+  f.window.document.querySelector('[aria-label="Remove Grey Duck × Mallard"]').click();
+  await select(f, 'Grey Duck'); await start(f);
+  assert.equal(f.$('best-count').textContent, '0', 'the other comparison memory must be cleared too');
+  assert.equal(f.$('high-scores').children.length, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test('a partial storage deletion failure is reported instead of claiming all saved scores were cleared', async t => {
+  const f = fixture(t, {
+    store: new Map([[SCORE_KEY, savedRecord(5)], [SECOND_SCORE_KEY, savedRecord(8)], ['another-app:settings', 'keep']]),
+    removeFailure: SCORE_KEY,
+  });
+  await pair(f); await start(f); choose(f, 6930);
+  f.$('reset-scores').click();
+  counts(f, 0, 0, 0);
+  assert.equal(f.store.get(SCORE_KEY), savedRecord(5));
+  assert.equal(f.store.get('another-app:settings'), 'keep');
+  assert.match(f.$('reset-status').textContent, /could not|unable|not.*clear|failed|some.*remain|unavailable|couldn't/i);
+  assert.deepEqual(f.errors, []);
+});
+
+test('a reset from another tab clears stale session streaks before they can recreate an old score', async t => {
+  const store = new Map([[SCORE_KEY, savedRecord(4)], [SECOND_SCORE_KEY, savedRecord(7)]]);
+  const f = fixture(t, { store });
+  await pair(f); await start(f); choose(f, 6930); await next(f);
+  counts(f, 1, 0, 1);
+  const beforePhoto = f.$('quiz-photo').src;
+  const otherTab = fixture(t, { store });
+  otherTab.$('reset-scores').click();
+  const marker = store.get('inat-field-practice:score-reset');
+  assert.equal(typeof marker, 'string');
+  f.window.dispatchEvent(new f.window.StorageEvent('storage', {
+    key: 'inat-field-practice:score-reset', newValue: marker, url: 'http://localhost/inaturalist/',
+  }));
+  counts(f, 0, 0, 0);
+  assert.equal(f.$('quiz-photo').src, beforePhoto);
+  assert.equal(f.$('best-count').textContent, '0');
+  assert.equal(f.$('high-scores').children.length, 0);
+  assert.match(f.$('reset-status').textContent, /reset|cleared/i);
+  choose(f, 6987);
+  counts(f, 0, 1, 0);
+  assert.equal(store.has(SCORE_KEY), false, 'the old in-progress streak must not be saved after the cross-tab reset');
+  assert.deepEqual([...f.errors, ...otherTab.errors], []);
 });

@@ -337,3 +337,31 @@ test('dragging an enlarged photograph pans it without triggering the click-to-fi
   assert.equal(await page.locator('#skip-photo').isDisabled(), skipDisabled);
   assert.deepEqual(errors, []);
 });
+
+test('reset all scores clears every trainer comparison after confirmation and keeps unrelated storage', async t => {
+  const { page, errors } = await fixture(t);
+  await choosePair(page); await start(page);
+  await page.locator('#answer-buttons [data-taxon-id="6930"]').click();
+  await next(page);
+  await page.locator('#answer-buttons [data-taxon-id="6987"]').click();
+  await assertCounts(page, 1, 1, 0);
+  await page.evaluate(() => {
+    localStorage.setItem('inat-field-practice:v1:6930,410743', JSON.stringify([{ score: 7, date: '2027-01-01T00:00:00Z' }]));
+    localStorage.setItem('another-app:settings', 'keep');
+  });
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.locator('#reset-scores').click();
+  await assertCounts(page, 1, 1, 0);
+  assert.equal(await page.locator('#best-count').textContent(), '1');
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#reset-scores').click();
+  await assertCounts(page, 0, 0, 0);
+  assert.equal(await page.locator('#best-count').textContent(), '0');
+  assert.equal(await page.locator('#high-scores li').count(), 0);
+  assert.match(await page.locator('#reset-status').textContent(), /cleared|reset/i);
+  assert.deepEqual(await page.evaluate(() => ({
+    scoreKeys: Object.keys(localStorage).filter(key => key.startsWith('inat-field-practice:v1:')),
+    other: localStorage.getItem('another-app:settings'),
+  })), { scoreKeys: [], other: 'keep' });
+  assert.deepEqual(errors, []);
+});

@@ -171,6 +171,9 @@ input[type="search"]:focus { border-color: var(--green); }
 .high-scores li > span { font-size: .65rem; color: var(--muted); font-weight: 400; }
 .high-scores li time { display: block; font-size: .65rem; color: var(--muted); font-weight: 400; margin-top: 3px; }
 .scoreboard-empty { padding: 20px 0; margin-top: 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: .76rem; color: var(--muted); }
+.reset-scores-area { margin-top: 19px; padding-top: 18px; border-top: 1px solid var(--line); }
+.reset-scores-area .panel-footnote { margin-top: 9px; }
+.reset-scores-area .status-text:empty { display: none; }
 .field-note { padding: 6px 12px 6px 18px; border-left: 2px solid #b9c6ab; margin: 2px 11px 0; }
 .field-note-label { font-size: .6rem; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700; }
 .field-note p { font-family: Georgia, "Times New Roman", serif; color: #5e715d; font-size: .96rem; line-height: 1.55; margin-top: 6px; }

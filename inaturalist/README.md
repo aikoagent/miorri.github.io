@@ -13,6 +13,8 @@ Session totals, accuracy, best streak, and results by the creature shown remain 
 
 High scores are record-breaking streaks, stored in `localStorage` for each exact set of taxon IDs. Selection order does not affect the scoreboard. They belong to this browser and origin, with no shared leaderboard. Clearing site data removes them. If storage is blocked, the page falls back to records in memory and reports that they will not survive a reload.
 
+Use **Reset all scores** below the high-score list to clear every comparison’s saved high scores and current session statistics after confirmation. The current question and selected creatures stay in place. An already answered question cannot be scored again, and resetting scores does not bypass the requirement to guess after a skip. Only this trainer’s score keys are removed; other site storage is preserved. Open trainer tabs receive a reset notice and discard their old session scores. If browser storage blocks deletion, the page clears temporary scores and reports that some saved scores may remain.
+
 ## Observation selection
 
 - Searches use unauthenticated `GET /v1/taxa/autocomplete`.

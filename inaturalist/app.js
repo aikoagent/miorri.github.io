@@ -19,6 +19,8 @@ let panClick = null;
 let apiQueue = Promise.resolve();
 let lastRequest = 0;
 const memoryScores = new Map();
+const SCORE_PREFIX = 'inat-field-practice:v1:';
+const SCORE_RESET_KEY = 'inat-field-practice:score-reset';
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -169,7 +171,7 @@ async function searchTaxa() {
 
 function scoreKey() {
   const taxa = $('setup-panel').hidden ? state.active : state.selected;
-  return `inat-field-practice:v1:${setKey(taxa)}`;
+  return `${SCORE_PREFIX}${setKey(taxa)}`;
 }
 
 function readScores() {
@@ -249,6 +251,54 @@ function renderStats() {
   }
   table.append(caption, head, body);
   $('taxon-stats').append(table);
+}
+
+function applyScoreReset() {
+  memoryScores.clear();
+  state.records = [];
+  Object.assign(session, newSession());
+  if (!$('game-panel').hidden) {
+    if (state.ready) $('game-status').textContent = 'Scores reset. Which creature is this?';
+    else if (state.current && state.answered && !$('feedback').hidden) {
+      $('feedback-title').textContent = 'Scores reset';
+      $('feedback-detail').textContent = 'Your scores and session stats start from zero. Continue with the next photograph.';
+      $('next-photo').textContent = 'Next photo';
+      $('game-status').textContent = 'Scores reset. Continue when ready.';
+    }
+  }
+  renderStats();
+  renderScoreboard();
+  renderSkip();
+}
+
+function resetAllScores() {
+  if (!window.confirm('Reset all saved high scores for every comparison and this session’s stats?')) return;
+  let failed = false;
+  let storage;
+  try {
+    storage = window.localStorage;
+    const keys = [];
+    // Snapshot keys first: removing entries changes their storage indices.
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key?.startsWith(SCORE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) {
+      try { storage.removeItem(key); }
+      catch { failed = true; }
+    }
+  } catch { failed = true; }
+  if (storage) {
+    try {
+      // Other open trainer tabs must discard their old streaks and cached scores too.
+      storage.setItem(SCORE_RESET_KEY, `${Date.now()}:${Math.random()}`);
+    } catch { failed = true; }
+  }
+  state.storageAvailable = !failed;
+  applyScoreReset();
+  $('reset-status').textContent = failed
+    ? 'Session stats and temporary scores cleared. Some saved scores could not be removed or checked because browser storage is unavailable. Try resetting again.'
+    : 'All saved high scores and session stats cleared.';
 }
 
 async function fetchCandidates(taxon, signal) {
@@ -647,6 +697,7 @@ $('taxon-search').addEventListener('input', () => {
 });
 $('start-game').addEventListener('click', startGame);
 $('change-taxa').addEventListener('click', () => returnToSetup());
+$('reset-scores').addEventListener('click', resetAllScores);
 $('next-photo').addEventListener('click', () => { if (!state.ready) nextPhoto(); });
 $('skip-photo').addEventListener('click', () => {
   if (!state.ready || state.answered || state.loading || state.skipLocked || $('photo-viewer').open) return;
@@ -673,7 +724,13 @@ $('full-size-photo').addEventListener('keydown', event => {
   if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); togglePhotoZoom(); }
 });
 window.addEventListener('storage', event => {
-  if (state.active.length && (event.key === scoreKey() || event.key === null)) { readScores(); renderScoreboard(); }
+  if ((event.key === SCORE_RESET_KEY && event.newValue !== null) || event.key === null) {
+    applyScoreReset();
+    $('reset-status').textContent = 'Session stats and temporary scores were reset in another tab.';
+  } else if (event.key?.startsWith(SCORE_PREFIX)) {
+    memoryScores.delete(event.key);
+    if (event.key === scoreKey()) { readScores(); renderScoreboard(); }
+  }
 });
 try {
   const key = 'inat-field-practice:storage-check';

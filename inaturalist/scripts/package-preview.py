@@ -53,6 +53,7 @@ Click a photo to enlarge it. Close the viewer to answer. Click the enlarged
 photo to zoom in or out. When zoomed in, click and drag to move around.
 Search results stay visible after selection, so you can select several matches.
 After skipping, make a guess before you can skip again.
+Use Reset all scores below High scores to clear saved scores and session stats.
 
 Source: https://github.com/aikoagent/miorri.github.io/tree/preview/inaturalist-trainer
 Source version: {version}
