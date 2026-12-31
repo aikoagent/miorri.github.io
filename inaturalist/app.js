@@ -1,0 +1,485 @@
+import {
+  PHOTO_LICENSES, taxonLabel, setKey, normalizeTaxon, selectionConflict,
+  observationCandidates, shuffle, newSession, recordAnswer, parseRecords, addHighScore,
+} from './core.js';
+
+const $ = id => document.getElementById(id);
+const session = newSession();
+const knownTaxa = new Map();
+const state = {
+  selected: [], active: [], pools: new Map(), records: [], current: null,
+  ready: false, answered: true, starting: false, loading: false, storageAvailable: true,
+  controller: null, searchController: null,
+};
+let searchTimer;
+let apiQueue = Promise.resolve();
+let lastRequest = 0;
+const memoryScores = new Map();
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function abortError() { return new DOMException('Request cancelled', 'AbortError'); }
+
+function delay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const finish = () => { signal?.removeEventListener('abort', cancel); resolve(); };
+    const timer = setTimeout(finish, ms);
+    const cancel = () => { clearTimeout(timer); reject(abortError()); };
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
+}
+
+function api(path, params, signal) {
+  // One shared queue for searches and observation batches; never a request per answer.
+  const task = apiQueue.then(async () => {
+    await delay(Math.max(0, 1100 - (Date.now() - lastRequest)), signal);
+    if (signal?.aborted) throw abortError();
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    lastRequest = Date.now();
+    const url = new URL(`https://api.inaturalist.org/v1/${path}`);
+    url.search = new URLSearchParams(params).toString();
+    try {
+      const response = await fetch(url, { signal: controller.signal, credentials: 'omit' });
+      if (response.status === 429) throw new Error('iNaturalist is limiting requests. Wait a minute, then try again.');
+      if (!response.ok) throw new Error(`iNaturalist returned an error (${response.status}). Try again shortly.`);
+      const data = await response.json();
+      if (!Array.isArray(data.results)) throw new Error('iNaturalist returned an unexpected response. Try again.');
+      return data.results;
+    } catch (error) {
+      if (signal?.aborted) throw abortError();
+      if (error.name === 'AbortError') throw new Error('The iNaturalist request timed out. Check your connection and try again.');
+      if (error instanceof TypeError) throw new Error('Could not reach iNaturalist. Check your connection and try again.');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', cancel);
+    }
+  });
+  apiQueue = task.catch(() => {});
+  return task;
+}
+
+function taxonText(taxon) {
+  const container = element('span', undefined, 'taxon-text');
+  container.append(element('span', taxonLabel(taxon), 'taxon-name'));
+  if (taxon.preferred_common_name) container.append(element('span', taxon.name, 'scientific-name'));
+  return container;
+}
+
+function renderSelected() {
+  $('selected-taxa').replaceChildren();
+  for (const taxon of state.selected) {
+    const item = element('li', undefined, 'taxon-chip');
+    const remove = element('button', '×', 'remove-taxon');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${taxonLabel(taxon)}`);
+    remove.addEventListener('click', () => {
+      state.selected = state.selected.filter(other => other.id !== taxon.id);
+      renderSelected();
+      $('taxon-search').focus();
+      $('search-results').replaceChildren();
+      $('search-status').textContent = `${state.selected.length} creatures selected. Choose at least two.`;
+    });
+    item.append(taxonText(taxon), remove);
+    $('selected-taxa').append(item);
+  }
+  $('start-game').disabled = state.selected.length < 2 || state.starting;
+  if (!$('setup-panel').hidden) { readScores(); renderScoreboard(); }
+}
+
+async function searchTaxa() {
+  clearTimeout(searchTimer);
+  state.searchController?.abort();
+  const query = $('taxon-search').value.trim();
+  $('search-results').replaceChildren();
+  if (query.length < 2) {
+    $('search-status').textContent = 'Enter at least two characters to search.';
+    return;
+  }
+  const controller = new AbortController();
+  state.searchController = controller;
+  $('search-status').textContent = 'Searching iNaturalist…';
+  $('search-results').setAttribute('aria-busy', 'true');
+  try {
+    const results = await api('taxa/autocomplete', { q: query, is_active: 'true', per_page: '12', locale: 'en' }, controller.signal);
+    if (controller.signal.aborted) return;
+    const taxa = results.map(normalizeTaxon).filter(Boolean);
+    for (const taxon of taxa) {
+      const button = element('button', undefined, 'taxon-result');
+      button.type = 'button';
+      const conflict = selectionConflict(taxon, state.selected);
+      const badge = element('span', conflict ? (conflict.id === taxon.id ? 'Selected' : 'Overlaps selection') : taxon.rank.replaceAll('_', ' '), 'rank-label');
+      button.append(taxonText(taxon), badge);
+      button.disabled = Boolean(conflict);
+      if (conflict) button.title = `Overlaps with ${taxonLabel(conflict)}. Choose creatures that do not contain one another.`;
+      button.addEventListener('click', () => {
+        if (selectionConflict(taxon, state.selected)) return;
+        state.selected.push(taxon);
+        knownTaxa.set(taxon.id, taxon);
+        renderSelected();
+        $('search-results').replaceChildren();
+        $('taxon-search').value = '';
+        $('search-status').textContent = `${taxonLabel(taxon)} added. ${state.selected.length} selected.`;
+        $('taxon-search').focus();
+      });
+      $('search-results').append(button);
+    }
+    $('search-status').textContent = taxa.length
+      ? `${taxa.length} matches. Select a creature to add it.`
+      : 'No matches. Try a scientific name or a shorter search.';
+  } catch (error) {
+    if (error.name !== 'AbortError') $('search-status').textContent = error.message;
+  } finally {
+    if (state.searchController === controller) $('search-results').removeAttribute('aria-busy');
+  }
+}
+
+function scoreKey() {
+  const taxa = $('setup-panel').hidden ? state.active : state.selected;
+  return `inat-field-practice:v1:${setKey(taxa)}`;
+}
+
+function readScores() {
+  const key = scoreKey();
+  try {
+    state.records = parseRecords(localStorage.getItem(key));
+    memoryScores.set(key, state.records);
+  } catch {
+    state.records = memoryScores.get(key) || [];
+    state.storageAvailable = false;
+  }
+}
+
+function saveRecord(score) {
+  const key = scoreKey();
+  // Re-read to avoid replacing a better record saved in another tab.
+  if (state.storageAvailable) {
+    try { state.records = parseRecords(localStorage.getItem(key)); }
+    catch { state.storageAvailable = false; }
+  }
+  const result = addHighScore(state.records, score);
+  state.records = result.records;
+  if (result.isRecord) {
+    memoryScores.set(key, state.records);
+    try { localStorage.setItem(key, JSON.stringify(state.records)); }
+    catch { state.storageAvailable = false; }
+  }
+  return result.isRecord;
+}
+
+function renderScoreboard() {
+  $('high-scores').replaceChildren();
+  for (const record of state.records) {
+    const item = element('li');
+    const date = element('time', new Date(record.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }));
+    date.dateTime = record.date;
+    item.append(element('strong', `${record.score} ${record.score === 1 ? 'point' : 'points'}`), date);
+    $('high-scores').append(item);
+  }
+  $('scoreboard-empty').hidden = state.records.length > 0;
+  $('best-count').textContent = state.records[0]?.score || 0;
+  $('storage-status').textContent = state.storageAvailable
+    ? 'Saved in this browser for this exact set of creatures. No shared leaderboard.'
+    : 'Browser storage is unavailable. Records will last only while this page stays open.';
+}
+
+function renderStats() {
+  const total = session.correct + session.wrong;
+  const percent = total ? Math.round(session.correct / total * 100) : 0;
+  $('streak-count').textContent = session.streak;
+  $('total-correct').textContent = session.correct;
+  $('total-wrong').textContent = session.wrong;
+  $('accuracy').textContent = total ? `${percent}%` : '—';
+  $('session-best').textContent = session.best;
+  $('stats-chart').style.setProperty('--correct-share', `${percent}%`);
+  $('stats-chart').classList.toggle('is-empty', total === 0);
+  $('stats-chart').setAttribute('aria-label', `${session.correct} correct and ${session.wrong} incorrect answers${total ? `, ${percent}% accuracy` : ''}.`);
+  $('taxon-stats').replaceChildren();
+  if (!session.byTaxon.size) return;
+  const table = element('table');
+  const caption = element('caption', 'Results by the creature shown');
+  const head = element('thead');
+  const header = element('tr');
+  for (const label of ['Creature', 'Right', 'Wrong']) {
+    const th = element('th', label);
+    th.scope = 'col';
+    header.append(th);
+  }
+  head.append(header);
+  const body = element('tbody');
+  for (const [id, tally] of session.byTaxon) {
+    const row = element('tr');
+    const name = element('th', taxonLabel(knownTaxa.get(id)));
+    name.scope = 'row';
+    row.append(name, element('td', tally.correct), element('td', tally.wrong));
+    body.append(row);
+  }
+  table.append(caption, head, body);
+  $('taxon-stats').append(table);
+}
+
+async function fetchCandidates(taxon, signal) {
+  const observations = await api('observations', {
+    taxon_id: String(taxon.id), quality_grade: 'research', photos: 'true',
+    photo_license: [...PHOTO_LICENSES.keys()].join(','), per_page: '100', order_by: 'random',
+  }, signal);
+  return observationCandidates(observations, state.active, taxon.id);
+}
+
+function renderAnswers() {
+  $('answer-buttons').replaceChildren();
+  for (const taxon of state.active) {
+    const button = element('button', undefined, 'answer-button');
+    button.type = 'button';
+    button.dataset.taxonId = String(taxon.id);
+    button.append(taxonText(taxon));
+    button.disabled = true;
+    button.addEventListener('click', () => answer(taxon.id));
+    $('answer-buttons').append(button);
+  }
+}
+
+function loadImage(url, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(abortError());
+    const image = new Image();
+    const finish = error => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      image.onload = null;
+      image.onerror = null;
+      if (error) { image.src = ''; reject(error); } else resolve(image.src);
+    };
+    const cancel = () => finish(abortError());
+    const timer = setTimeout(() => finish(new Error('The photo took too long to load.')), 20000);
+    signal.addEventListener('abort', cancel, { once: true });
+    image.onload = () => finish();
+    image.onerror = () => finish(new Error('This photo could not be loaded.'));
+    image.referrerPolicy = 'no-referrer';
+    image.src = url;
+  });
+}
+
+function renderCredit(photo) {
+  const source = element('a', photo.attribution);
+  source.href = `https://www.inaturalist.org/photos/${photo.id}`;
+  source.target = '_blank';
+  source.rel = 'noopener noreferrer';
+  const license = element('a', PHOTO_LICENSES.get(photo.license).name);
+  license.href = PHOTO_LICENSES.get(photo.license).url;
+  license.target = '_blank';
+  license.rel = 'noopener noreferrer';
+  $('photo-credit').replaceChildren(source, document.createTextNode(' · '), license);
+}
+
+async function nextPhoto() {
+  const signal = state.controller?.signal;
+  if (!signal || signal.aborted || state.loading) return;
+  state.loading = true;
+  state.ready = false;
+  state.answered = true;
+  state.current = null;
+  $('feedback').hidden = true;
+  $('next-photo').hidden = true;
+  $('skip-photo').disabled = true;
+  $('quiz-photo').hidden = true;
+  $('quiz-photo').alt = 'Observation to identify';
+  $('photo-credit').replaceChildren();
+  $('photo-placeholder').hidden = false;
+  $('photo-placeholder').textContent = 'Loading the next observation…';
+  $('photo-frame').classList.add('is-loading');
+  $('game-status').textContent = 'Loading a photo…';
+  for (const button of $('answer-buttons').children) {
+    button.disabled = true;
+    button.classList.remove('answer-correct', 'answer-wrong');
+    button.removeAttribute('aria-label');
+  }
+  let repeated = false;
+  try {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (signal.aborted) throw abortError();
+      const taxon = state.active[Math.floor(Math.random() * state.active.length)];
+      const pool = state.pools.get(taxon.id);
+      if (!pool.remaining.length) {
+        const fresh = await fetchCandidates(taxon, signal);
+        const usable = fresh.filter(candidate => !pool.failed.has(candidate.id));
+        pool.all = [...new Map([...pool.all, ...usable].map(candidate => [candidate.id, candidate])).values()];
+        pool.remaining = shuffle(usable.filter(candidate => !pool.seen.has(candidate.id)));
+        if (!pool.remaining.length) {
+          pool.remaining = shuffle(pool.all.filter(candidate => !pool.failed.has(candidate.id)));
+          repeated = true;
+        }
+      }
+      const candidate = pool.remaining.pop();
+      if (!candidate) throw new Error(`No loadable photos remain for ${taxonLabel(taxon)}. Change creatures to try another set.`);
+      const photo = candidate.photos[Math.floor(Math.random() * candidate.photos.length)];
+      try {
+        const src = await loadImage(photo.url, signal);
+        if (signal.aborted) throw abortError();
+        pool.seen.add(candidate.id);
+        state.current = { ...candidate, photo };
+        $('quiz-photo').src = src;
+        $('quiz-photo').hidden = false;
+        $('photo-placeholder').hidden = true;
+        renderCredit(photo);
+        state.ready = true;
+        state.answered = false;
+        for (const button of $('answer-buttons').children) button.disabled = false;
+        $('skip-photo').disabled = false;
+        $('game-status').textContent = repeated
+          ? 'Which creature is this? Available examples have been used; some photos may repeat.'
+          : 'Which creature is this?';
+        $('answer-buttons').firstElementChild?.focus();
+        return;
+      } catch (error) {
+        if (error.name === 'AbortError') throw error;
+        pool.failed.add(candidate.id);
+      }
+    }
+    throw new Error('Several photos could not load. Check your connection and try again.');
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    $('game-status').textContent = 'Photo unavailable. Your streak and stats are unchanged.';
+    $('photo-placeholder').textContent = error.message;
+    $('next-photo').textContent = 'Retry photo';
+    $('next-photo').hidden = false;
+    $('feedback-title').textContent = 'Could not load the next photo';
+    $('feedback-detail').textContent = error.message;
+    $('observation-link').hidden = true;
+    $('feedback').hidden = false;
+    $('next-photo').focus();
+  } finally {
+    if (state.controller?.signal === signal) {
+      state.loading = false;
+      if (!signal.aborted) $('photo-frame').classList.remove('is-loading');
+    }
+  }
+}
+
+function answer(chosenId) {
+  if (!state.ready || state.answered || !state.current) return;
+  state.answered = true;
+  state.ready = false;
+  const actual = state.active.find(taxon => taxon.id === state.current.taxonId);
+  const correct = chosenId === actual.id;
+  const endedStreak = recordAnswer(session, actual.id, correct);
+  const isRecord = !correct && saveRecord(endedStreak);
+  for (const button of $('answer-buttons').children) {
+    const id = Number(button.dataset.taxonId);
+    button.disabled = true;
+    if (id === actual.id) {
+      button.classList.add('answer-correct');
+      button.setAttribute('aria-label', `${taxonLabel(actual)}: correct answer`);
+    } else if (id === chosenId) {
+      button.classList.add('answer-wrong');
+      button.setAttribute('aria-label', `${button.textContent}: incorrect answer`);
+    }
+  }
+  $('quiz-photo').alt = `iNaturalist observation of ${taxonLabel(actual)}`;
+  $('feedback-title').textContent = correct ? 'Correct · +1 point' : 'Incorrect · streak ended';
+  $('feedback-detail').textContent = correct
+    ? `${taxonLabel(actual)} (${actual.name}). Your streak is ${session.streak}.`
+    : `The answer is ${taxonLabel(actual)} (${actual.name}). Final streak: ${endedStreak}.${isRecord ? ' New personal high score for this set!' : ''}`;
+  $('observation-link').href = `https://www.inaturalist.org/observations/${state.current.id}`;
+  $('observation-link').hidden = false;
+  $('next-photo').textContent = correct ? 'Next photo' : 'Start next streak';
+  $('next-photo').hidden = false;
+  $('feedback').hidden = false;
+  $('skip-photo').disabled = true;
+  $('game-status').textContent = correct ? 'Answer recorded. Continue when ready.' : 'Streak recorded. Continue to practise.';
+  renderStats();
+  renderScoreboard();
+  $('next-photo').focus();
+}
+
+async function startGame() {
+  if (state.selected.length < 2 || state.starting) return;
+  state.searchController?.abort();
+  clearTimeout(searchTimer);
+  state.controller?.abort();
+  state.controller = new AbortController();
+  const signal = state.controller.signal;
+  state.starting = true;
+  state.loading = false;
+  state.active = [...state.selected];
+  state.pools = new Map();
+  session.streak = 0;
+  readScores();
+  renderScoreboard();
+  renderStats();
+  renderSelected();
+  renderAnswers();
+  $('setup-panel').hidden = true;
+  $('game-panel').hidden = false;
+  $('feedback').hidden = true;
+  $('skip-photo').disabled = true;
+  $('quiz-photo').hidden = true;
+  $('photo-credit').replaceChildren();
+  $('photo-placeholder').hidden = false;
+  try {
+    for (let i = 0; i < state.active.length; i++) {
+      const taxon = state.active[i];
+      $('game-status').textContent = `Loading examples ${i + 1} of ${state.active.length}: ${taxonLabel(taxon)}…`;
+      $('photo-placeholder').textContent = 'Finding Research Grade observations…';
+      const candidates = await fetchCandidates(taxon, signal);
+      if (signal.aborted) throw abortError();
+      if (!candidates.length) throw new Error(`No usable Research Grade photos with matching community IDs and supported photo licences were found for ${taxonLabel(taxon)} in this batch. Try again or choose a broader taxon.`);
+      state.pools.set(taxon.id, { all: candidates, remaining: shuffle(candidates), seen: new Set(), failed: new Set() });
+    }
+    state.starting = false;
+    await nextPhoto();
+  } catch (error) {
+    if (error.name !== 'AbortError') returnToSetup(error.message);
+  } finally {
+    if (state.controller?.signal === signal) { state.starting = false; renderSelected(); }
+  }
+}
+
+function returnToSetup(message) {
+  state.controller?.abort();
+  state.ready = false;
+  state.answered = true;
+  state.starting = false;
+  state.loading = false;
+  session.streak = 0;
+  $('game-panel').hidden = true;
+  $('setup-panel').hidden = false;
+  $('search-status').textContent = message || 'Choose your creatures. Changing creatures ends the current streak; session totals are kept.';
+  renderSelected();
+  renderStats();
+  $('taxon-search').focus();
+}
+
+$('search-form').addEventListener('submit', event => { event.preventDefault(); searchTaxa(); });
+$('taxon-search').addEventListener('input', () => {
+  state.searchController?.abort();
+  clearTimeout(searchTimer);
+  $('search-results').replaceChildren();
+  const length = $('taxon-search').value.trim().length;
+  $('search-status').textContent = length >= 2 ? 'Waiting to search…' : 'Enter at least two characters to search.';
+  if (length >= 2) searchTimer = setTimeout(searchTaxa, 450);
+});
+$('start-game').addEventListener('click', startGame);
+$('change-taxa').addEventListener('click', () => returnToSetup());
+$('next-photo').addEventListener('click', () => { if (!state.ready) nextPhoto(); });
+$('skip-photo').addEventListener('click', () => { if (state.ready && !state.answered) nextPhoto(); });
+window.addEventListener('storage', event => {
+  if (state.active.length && (event.key === scoreKey() || event.key === null)) { readScores(); renderScoreboard(); }
+});
+try {
+  const key = 'inat-field-practice:storage-check';
+  localStorage.setItem(key, '1');
+  localStorage.removeItem(key);
+} catch { state.storageAvailable = false; }
+renderSelected();
+renderStats();
+renderScoreboard();
